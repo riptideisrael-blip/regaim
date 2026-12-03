@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Meta's glasses toolkit needs Android 10 (29); the rest of the app still runs from Android 8. The glasses screen is hidden below 29. -->
+    <uses-sdk tools:overrideLibrary="com.meta.wearable.dat.core,com.meta.wearable.dat.camera" />
 
     <uses-feature android:name="android.hardware.camera" android:required="true" />
     <uses-feature android:name="android.hardware.microphone" android:required="true" />
@@ -7,6 +11,8 @@
     <!-- "Is there a new version?" in the settings: opens Android's installer for the APK from our server (not in a Google Play version). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
@@ -383,5 +389,19 @@
             android:name=".WalkRecordService"
             android:exported="false"
             android:foregroundServiceType="mediaProjection|microphone" />
+
+        <!-- Meta's glasses toolkit, Developer Mode (a test connection): the IDs are 0 until the app is published through Meta. -->
+        <meta-data android:name="com.meta.wearable.mwdat.APPLICATION_ID" android:value="0" />
+        <meta-data android:name="com.meta.wearable.mwdat.CLIENT_TOKEN" android:value="0" />
+        <meta-data android:name="com.meta.wearable.mwdat.ANALYTICS_OPT_OUT" android:value="true" />
+        <activity android:name=".GlassesActivity" android:exported="true" android:launchMode="singleTop">
+            <!-- The Meta AI app comes back here after connecting the glasses to Moments. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="momentsglasses" />
+            </intent-filter>
+        </activity>
     </application>
 </manifest>

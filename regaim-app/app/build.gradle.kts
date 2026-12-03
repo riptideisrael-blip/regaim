@@ -5,6 +5,10 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+kotlin {
+    compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }
+}
+
 android {
     namespace = "com.regaim.app"
     // The GitHub build runs Gradle 8.9, whose newest Android plugin (8.7) builds against Android 15 (API 35).
@@ -78,9 +82,7 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
+    // Kotlin 2.2 (the glasses toolkit is built with it): the compiler options moved out of this block.
 
     testOptions {
         // ContextWrapper is supplied by the Android mockable JAR. Profile
@@ -99,6 +101,9 @@ android {
 
     lint {
         abortOnError = false
+        // The lint that ships with this Android plugin can't read the newer Kotlin metadata of Meta's glasses toolkit and
+        // crashes in the build's own quick check; the full lint report is still available by hand (gradle lintDebug).
+        checkReleaseBuilds = false
     }
 }
 
@@ -123,6 +128,9 @@ dependencies {
     // Paying for books through Google Play (off until the server turns payments on).
     implementation("com.android.billingclient:billing:8.0.0")
     implementation("org.tensorflow:tensorflow-lite:2.14.0")
+    // Meta's toolkit for the glasses (camera and microphone), from Maven Central. Developer Mode only for now.
+    implementation("com.meta.wearable:mwdat-core:1.1.0")
+    implementation("com.meta.wearable:mwdat-camera:1.1.0")
 }
 
 // The app's font (SIL Open Font License, from Google Fonts): Heebo, for all text and headings.
