@@ -62,6 +62,7 @@ class GlassesActivity : AppCompatActivity() {
         col.addView(button(L.t("2. התחלת וידאו", "2. Start video")) { start() })
         col.addView(button(L.t("3. צילום תמונה", "3. Take a photo")) { photo() })
         col.addView(button(L.t("עצירה", "Stop")) { stop() })
+        col.addView(button(L.t("4. עדכון תוכנת המשקפיים", "4. Update the glasses software")) { updateGlasses() })
         col.addView(preview, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         setContentView(ScrollView(this).apply { addView(col) })
         try {
@@ -132,7 +133,7 @@ class GlassesActivity : AppCompatActivity() {
                 st.start().getOrElse { throw IllegalStateException(it.message) }
                 ready = true
                 say(L.t("הוידאו פועל. אפשר לצלם.", "Video is on. You can take a photo."))
-            } catch (e: Throwable) { say("start: ${e.message}" + if (lastErr.isNotEmpty()) "\nerror: $lastErr" else "") }
+            } catch (e: Throwable) { say("start: ${e.message}" + if (lastErr.isNotEmpty()) "\nerror: $lastErr" else "" + if (lastErr.contains("UPDATE_REQUIRED")) L.t("\nלחצו על 4 לעדכון.", "\nTap 4 to update.") else "") }
         }
     }
 
@@ -154,6 +155,15 @@ class GlassesActivity : AppCompatActivity() {
                 else say(L.t("התקבלו נתונים אבל לא תמונה שאפשר להציג.", "Got data, but not a photo that can be shown."))
             } catch (e: Throwable) { say("photo: ${e.message}") }
         }
+    }
+
+    private fun updateGlasses() {
+        try {
+            val a = Wearables.openDATGlassesAppUpdate(this)
+            val f = if (a.isSuccess) null else Wearables.openFirmwareUpdate(this)
+            say(if (a.isSuccess) L.t("נפתח מסך העדכון ב-Meta. עדכנו וחזרו.", "Opened the update screen in Meta. Update and come back.")
+                else "update: ${a.exceptionOrNull()?.message} / firmware: ${if (f?.isSuccess == true) "opened" else f?.exceptionOrNull()?.message}")
+        } catch (e: Throwable) { say("update: ${e.message}") }
     }
 
     private fun stop() {
