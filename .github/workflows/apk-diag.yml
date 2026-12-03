@@ -1,0 +1,26 @@
+name: APK signature check (temporary)
+on:
+  push:
+    branches: [apk-diag]
+permissions:
+  contents: read
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compare the signatures and versions of the releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          AS=$(ls $ANDROID_HOME/build-tools/*/apksigner | sort | tail -1); AAPT=$(ls $ANDROID_HOME/build-tools/*/aapt2 | sort | tail -1)
+          for t in build-38 build-47; do
+            mkdir -p /tmp/$t && cd /tmp/$t
+            for f in regaim.apk regaim-protected.apk; do
+              gh release download $t -R ${{ github.repository }} -p $f --clobber 2>/dev/null || continue
+              echo "=== $t $f"
+              "$AS" verify --print-certs -v $f 2>&1 | grep -E "Verified using|certificate SHA-256|Number of signers|Signer #1 certificate DN" | head -8
+              "$AAPT" dump badging $f | grep -E "^package:|sdkVersion|application-debuggable" | cut -c1-200
+              ls -la $f | awk '{print $5}'
+            done
+            cd - >/dev/null
+          done
