@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Meta's glasses toolkit needs Android 10 (29); the rest of the app still runs from Android 8. The glasses screen is hidden below 29. -->
+    <uses-sdk tools:overrideLibrary="com.meta.wearable.dat.core,com.meta.wearable.dat.camera" />
 
     <uses-feature android:name="android.hardware.camera" android:required="true" />
     <uses-feature android:name="android.hardware.microphone" android:required="true" />
