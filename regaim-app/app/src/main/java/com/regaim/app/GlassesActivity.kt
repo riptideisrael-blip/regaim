@@ -62,8 +62,23 @@ class GlassesActivity : AppCompatActivity() {
         col.addView(preview, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         setContentView(ScrollView(this).apply { addView(col) })
         try {
-            Wearables.initialize(applicationContext)
+            val r = Wearables.initialize(applicationContext)
+            r.errorOrNull()?.let { say("init: $it") }
+            lifecycleScope.launch {
+                try { Wearables.registrationErrorStream.collect { say("register error: $it") } } catch (_: Throwable) {}
+            }
+            lifecycleScope.launch {
+                try { Wearables.registrationState.collect { diag = "state=$it" } } catch (_: Throwable) {}
+            }
         } catch (e: Throwable) { say("init: ${e.message}") }
+    }
+
+    private var diag = ""
+
+    private fun metaAppInstalled(): String {
+        val pkgs = listOf("com.facebook.stella", "com.oculus.twilight", "com.meta.ai")
+        val found = pkgs.filter { try { packageManager.getPackageInfo(it, 0); true } catch (_: Throwable) { false } }
+        return if (found.isEmpty()) "Meta app: not visible" else "Meta app: ${found.joinToString()}"
     }
 
     private fun say(t: String) { runOnUiThread { status.text = t } }
@@ -74,7 +89,8 @@ class GlassesActivity : AppCompatActivity() {
         }
         try {
             Wearables.startRegistration(this)
-            say(L.t("נפתחת האפליקציה של Meta. אשרו שם וחזרו.", "Opening the Meta app. Approve there and come back."))
+            say(L.t("נשלחה בקשה לאפליקציית Meta. אשרו שם וחזרו.", "Request sent to the Meta app. Approve there and come back.") +
+                "\n" + metaAppInstalled() + "\ndevMode=${Wearables.isDevMode()} $diag devices=${Wearables.devices.value.size}")
         } catch (e: Throwable) { say("connect: ${e.message}") }
     }
 
