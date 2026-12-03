@@ -17,8 +17,9 @@ jobs:
             echo "=== $a classes ==="; unzip -l $a/classes.jar | awk '{print $4}' | grep -E '\.class$' | grep -v '\$' | head -150
           done
           CP=mwdat-core/classes.jar:mwdat-camera/classes.jar
-          for a in mwdat-core mwdat-camera; do
-            for c in $(unzip -l $a/classes.jar | awk '{print $4}' | grep -E '(Session|Stream|Wearables|PhotoData|Capture|DatResult|Kt)\.class$' | sed 's/\.class$//; s#/#.#g' | grep -v '\$'); do
-              echo "--- $c"; javap -public -cp $CP $c 2>&1 | head -60
-            done
+          for c in com.meta.wearable.dat.camera.Camera com.meta.wearable.dat.camera.types.StreamConfiguration com.meta.wearable.dat.camera.types.VideoQuality com.meta.wearable.dat.camera.types.PhotoData com.meta.wearable.dat.camera.types.CaptureError com.meta.wearable.dat.core.types.DatResult com.meta.wearable.dat.core.types.DeviceSessionError com.meta.wearable.dat.core.session.DeviceSessionState com.meta.wearable.dat.camera.types.StreamState; do
+            echo "--- $c"; javap -public -cp $CP "$c" 2>&1 | head -40
           done
+          echo "=== PhotoData / DatResult subtypes"
+          for a in mwdat-core mwdat-camera; do unzip -l $a/classes.jar | awk '{print $4}' | grep -E '(PhotoData|DatResult)\$' ; done
+          for c in $(for a in mwdat-core mwdat-camera; do unzip -l $a/classes.jar | awk '{print $4}' | grep -E '(types/PhotoData|DatResult)\$[A-Za-z]+\.class$' | sed 's/\.class$//; s#/#.#g'; done); do echo "--- $c"; javap -public -cp $CP "$c" 2>&1 | head -20; done
