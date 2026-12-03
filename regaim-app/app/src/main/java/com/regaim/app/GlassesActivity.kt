@@ -127,12 +127,26 @@ class GlassesActivity : AppCompatActivity() {
                 var tries = 0
                 while (tries++ < 60 && s.state.value != DeviceSessionState.STARTED && s.state.value != DeviceSessionState.STOPPED) kotlinx.coroutines.delay(250)
                 if (s.state.value != DeviceSessionState.STARTED) throw IllegalStateException("session ${s.state.value}")
-                val camera = s.addCamera(StreamConfiguration(videoQuality = VideoQuality.MEDIUM, frameRate = 24))
+                val camera = s.addCamera(StreamConfiguration(videoQuality = VideoQuality.MEDIUM, frameRate = 24, compressVideo = true))
                     .getOrElse { throw IllegalStateException(it.message) }
                 val st = camera.stream
                 stream = st
                 st.start().getOrElse { throw IllegalStateException(it.message) }
                 ready = true
+                window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                val t0 = System.currentTimeMillis()
+                var frames = 0L; var bytes = 0L; var size = ""; var lastErr2 = ""
+                launch { try { st.videoStream.collect { f -> frames++; bytes += f.buffer.remaining(); if (size.isEmpty()) size = "${f.width}x${f.height} compressed=${f.isCompressed}" } } catch (_: Throwable) {} }
+                launch { try { st.errorStream.collect { e -> lastErr2 = e.toString() } } catch (_: Throwable) {} }
+                launch {
+                    while (stream === st) {
+                        kotlinx.coroutines.delay(5000)
+                        val sec = (System.currentTimeMillis() - t0) / 1000
+                        val fps = if (sec > 0) frames / sec else 0
+                        say(L.t("הוידאו פועל", "Video on") + " · ${sec / 60}:${"%02d".format(sec % 60)}\n$frames frames · $fps fps · ${bytes / 1_000_000} MB\n$size" +
+                            (if (lastErr2.isNotEmpty()) "\nstream error: $lastErr2" else "") + "\nsession: ${s.state.value}")
+                    }
+                }
                 say(L.t("הוידאו פועל. אפשר לצלם.", "Video is on. You can take a photo."))
             } catch (e: Throwable) { say("start: ${e.message}" + if (lastErr.isNotEmpty()) "\nerror: $lastErr" else "" + if (lastErr.contains("UPDATE_REQUIRED")) L.t("\nלחצו על 4 לעדכון.", "\nTap 4 to update.") else "") }
         }
