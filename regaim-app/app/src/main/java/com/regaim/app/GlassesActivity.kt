@@ -18,7 +18,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.meta.wearable.dat.camera.Stream
-import com.meta.wearable.dat.camera.addStream
 import com.meta.wearable.dat.camera.types.StreamConfiguration
 import com.meta.wearable.dat.camera.types.VideoQuality
 import com.meta.wearable.dat.core.Wearables
@@ -80,16 +79,16 @@ class GlassesActivity : AppCompatActivity() {
         lifecycleScope.launch {
             try {
                 val created = Wearables.createSession(AutoDeviceSelector())
-                val s = created.getOrElse { throw IllegalStateException(it.description) }
+                val s = created.getOrElse { throw IllegalStateException(it.toString()) }
                 session = s
                 s.start()
                 // The stream can only be added once the session has started: wait a moment.
                 var tries = 0
                 while (tries++ < 40 && s.state.value.toString() != "STARTED") kotlinx.coroutines.delay(250)
-                val added = s.addStream(StreamConfiguration(VideoQuality.MEDIUM, 24))
-                val st = added.getOrElse { throw IllegalStateException(it.description) }
+                val added = s.addStream(StreamConfiguration(null, VideoQuality.MEDIUM, 24))
+                val st = added.getOrElse { throw IllegalStateException(it.toString()) }
                 stream = st
-                st.start().getOrElse { throw IllegalStateException(it.description) }
+                st.start().getOrElse { throw IllegalStateException(it.toString()) }
                 ready = true
                 say(L.t("הוידאו פועל. אפשר לצלם.", "Video is on. You can take a photo."))
             } catch (e: Throwable) { say("start: ${e.message}") }
@@ -101,7 +100,7 @@ class GlassesActivity : AppCompatActivity() {
         if (st == null || !ready) { say(L.t("קודם התחילו וידאו.", "Start the video first.")); return }
         lifecycleScope.launch {
             try {
-                val data = st.capturePhoto().getOrElse { throw IllegalStateException(it.description) }
+                val data = st.capturePhoto().getOrElse { throw IllegalStateException(it.toString()) }
                 val bytes = data.data
                 val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                 if (bmp != null) { preview.setImageBitmap(bmp); say(L.t("התמונה התקבלה מהמשקפיים.", "Got the photo from the glasses.")) }
