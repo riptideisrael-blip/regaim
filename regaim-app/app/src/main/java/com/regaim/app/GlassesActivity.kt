@@ -26,6 +26,9 @@ import com.meta.wearable.dat.core.Wearables
 import com.meta.wearable.dat.core.selectors.AutoDeviceSelector
 import com.meta.wearable.dat.core.session.DeviceSession
 import com.meta.wearable.dat.core.session.DeviceSessionState
+import com.meta.wearable.dat.core.types.Permission
+import com.meta.wearable.dat.core.types.PermissionStatus
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 
 /**
@@ -74,6 +77,10 @@ class GlassesActivity : AppCompatActivity() {
     }
 
     private var diag = ""
+    private var permWait: CompletableDeferred<PermissionStatus>? = null
+    private val camPermit = registerForActivityResult(Wearables.RequestPermissionContract()) { r ->
+        permWait?.complete(r.getOrDefault(PermissionStatus.Denied))
+    }
 
     private fun metaAppInstalled(): String {
         val pkgs = listOf("com.facebook.stella", "com.oculus.twilight", "com.meta.ai")
@@ -96,14 +103,28 @@ class GlassesActivity : AppCompatActivity() {
 
     private fun start() {
         lifecycleScope.launch {
+            var lastErr = ""
             try {
+                try { stream?.stop() } catch (_: Throwable) {}
+                try { session?.stop() } catch (_: Throwable) {}
+                stream = null; session = null; ready = false
+                var cam = Wearables.checkPermissionStatus(Permission.CAMERA).getOrNull()
+                if (cam != PermissionStatus.Granted) {
+                    say(L.t("מבקש הרשאת מצלמה מ-Meta. אשרו שם וחזרו.", "Asking Meta for camera permission. Approve there and come back."))
+                    val d = CompletableDeferred<PermissionStatus>(); permWait = d
+                    camPermit.launch(Permission.CAMERA)
+                    cam = d.await()
+                }
+                if (cam != PermissionStatus.Granted) { say("camera permission: $cam"); return@launch }
                 val created = Wearables.createSession(AutoDeviceSelector())
                 val s = created.getOrElse { throw IllegalStateException(it.message) }
                 session = s
+                launch { try { s.errors.collect { lastErr = it.toString() } } catch (_: Throwable) {} }
                 s.start()
                 // The stream can only be added once the session has started: wait a moment.
                 var tries = 0
-                while (tries++ < 40 && s.state.value != DeviceSessionState.STARTED) kotlinx.coroutines.delay(250)
+                while (tries++ < 60 && s.state.value != DeviceSessionState.STARTED && s.state.value != DeviceSessionState.STOPPED) kotlinx.coroutines.delay(250)
+                if (s.state.value != DeviceSessionState.STARTED) throw IllegalStateException("session ${s.state.value}")
                 val camera = s.addCamera(StreamConfiguration(videoQuality = VideoQuality.MEDIUM, frameRate = 24))
                     .getOrElse { throw IllegalStateException(it.message) }
                 val st = camera.stream
@@ -111,7 +132,7 @@ class GlassesActivity : AppCompatActivity() {
                 st.start().getOrElse { throw IllegalStateException(it.message) }
                 ready = true
                 say(L.t("הוידאו פועל. אפשר לצלם.", "Video is on. You can take a photo."))
-            } catch (e: Throwable) { say("start: ${e.message}") }
+            } catch (e: Throwable) { say("start: ${e.message}" + if (lastErr.isNotEmpty()) "\nerror: $lastErr" else "") }
         }
     }
 
