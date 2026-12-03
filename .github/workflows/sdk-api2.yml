@@ -1,0 +1,22 @@
+name: SDK API 2 (temporary)
+on:
+  push:
+    branches: [sdk-api2]
+jobs:
+  api:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - name: Print
+        run: |
+          mkdir -p /tmp/sdk && cd /tmp/sdk
+          curl -fsSL https://repo1.maven.org/maven2/com/meta/wearable/mwdat-core/maven-metadata.xml | grep -E "<version>|<latest>"
+          for a in mwdat-core mwdat-camera; do
+            curl -fsSL -o $a.aar "https://repo1.maven.org/maven2/com/meta/wearable/$a/1.1.0/$a-1.1.0.aar"
+            mkdir $a && (cd $a && unzip -oq ../$a.aar)
+            echo "=== $a manifest"; cat $a/AndroidManifest.xml
+          done
+          CP=mwdat-core/classes.jar:mwdat-camera/classes.jar
+          CLS=$(for a in mwdat-core mwdat-camera; do unzip -l $a/classes.jar | awk '{print $4}' | grep -E '(camera/types/(VideoFrame|AudioFrame|StreamConfiguration|VideoQuality|VideoCodec|StreamError)|voiceinvocations/(types|VoiceInvocationsStreamKt))' | grep -E '\.class$' | sed 's/\.class$//; s#/#.#g'; done)
+          for c in $CLS; do echo "--- $c"; javap -public -cp $CP "$c" 2>&1 | head -40; done
