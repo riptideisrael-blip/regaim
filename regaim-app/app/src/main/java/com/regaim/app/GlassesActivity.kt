@@ -90,7 +90,7 @@ class GlassesActivity : AppCompatActivity() {
         try {
             Wearables.startRegistration(this)
             say(L.t("נשלחה בקשה לאפליקציית Meta. אשרו שם וחזרו.", "Request sent to the Meta app. Approve there and come back.") +
-                "\n" + metaAppInstalled() + "\ndevMode=${Wearables.isDevMode()} $diag devices=${Wearables.devices.value.size}")
+                "\n" + metaAppInstalled() + "\ndevMode=${Wearables.isDevMode} $diag devices=${Wearables.devices.value.size}")
         } catch (e: Throwable) { say("connect: ${e.message}") }
     }
 
