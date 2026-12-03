@@ -101,6 +101,9 @@ android {
 
     lint {
         abortOnError = false
+        // The lint that ships with this Android plugin can't read the newer Kotlin metadata of Meta's glasses toolkit and
+        // crashes in the build's own quick check; the full lint report is still available by hand (gradle lintDebug).
+        checkReleaseBuilds = false
     }
 }
 
