@@ -62,6 +62,7 @@ class GlassesActivity : AppCompatActivity() {
         col.addView(button(L.t("2. התחלת וידאו", "2. Start video")) { start() })
         col.addView(button(L.t("3. צילום תמונה", "3. Take a photo")) { photo() })
         col.addView(button(L.t("עצירה", "Stop")) { stop() })
+        col.addView(button(L.t("סיבוב התמונה", "Rotate photo")) { rotate() })
         col.addView(button(L.t("4. עדכון תוכנת המשקפיים", "4. Update the glasses software")) { updateGlasses() })
         col.addView(preview, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         setContentView(ScrollView(this).apply { addView(col) })
@@ -151,10 +152,21 @@ class GlassesActivity : AppCompatActivity() {
                     }
                     else -> null
                 }
-                if (bmp != null) { preview.setImageBitmap(bmp); say(L.t("התמונה התקבלה מהמשקפיים.", "Got the photo from the glasses.")) }
+                if (bmp != null) { lastBmp = bmp; turns = 0; preview.setImageBitmap(bmp); say(L.t("התמונה התקבלה מהמשקפיים: ${bmp.width}x${bmp.height}", "Got the photo from the glasses: ${bmp.width}x${bmp.height}")) }
                 else say(L.t("התקבלו נתונים אבל לא תמונה שאפשר להציג.", "Got data, but not a photo that can be shown."))
             } catch (e: Throwable) { say("photo: ${e.message}") }
         }
+    }
+
+    private var lastBmp: android.graphics.Bitmap? = null
+    private var turns = 0
+
+    private fun rotate() {
+        val b = lastBmp ?: run { say(L.t("אין עדיין תמונה.", "No photo yet.")); return }
+        turns = (turns + 1) % 4
+        val m = android.graphics.Matrix().apply { postRotate(90f * turns) }
+        preview.setImageBitmap(android.graphics.Bitmap.createBitmap(b, 0, 0, b.width, b.height, m, true))
+        say(L.t("סיבוב: ${90 * turns} מעלות", "Rotation: ${90 * turns} degrees"))
     }
 
     private fun updateGlasses() {
