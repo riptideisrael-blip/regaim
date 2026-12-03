@@ -967,6 +967,8 @@ open class SettingsActivity : AppCompatActivity() {
         card.addView(ui.switch(L.t("לשלוח דוחות קריסה (מה נשבר, באיזה מסך ובאיזה טלפון, עם מזהה החשבון)", "Send crash reports (what broke, on which screen and phone, with the account id)"), CrashLog.on(this), top = 10) { on -> CrashLog.setOn(this, on) })
         // The backup to the parent's own Google Drive (encrypted; the key is in their Moments account).
         card.addView(ui.row("💾 " + L.t("גיבוי לגוגל דרייב", "Backup to Google Drive"), if (DriveBackup.on(this)) L.t("פועל", "On") else L.t("כבוי", "Off"), top = 10) { BackupActivity.open(this) })
+        // Test connection to the Meta glasses (Developer Mode); not part of the finished product yet.
+        card.addView(ui.row("🕶 " + L.t("משקפיים (בדיקה)", "Glasses (test)"), "", top = 10) { GlassesActivity.open(this) })
         // Private by default: the moments stay inside Moments (not in the phone's gallery, so not backed up to Google Photos).
         card.addView(ui.switch(L.t("לשמור עותק גם בגלריה של הטלפון", "Also keep a copy in the phone's gallery"), ClipSaver.toGallery(this), top = 10) { on ->
             ClipSaver.setToGallery(this, on)
