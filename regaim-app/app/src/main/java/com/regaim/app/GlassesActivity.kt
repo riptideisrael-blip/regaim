@@ -18,11 +18,14 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.meta.wearable.dat.camera.Stream
+import com.meta.wearable.dat.camera.addCamera
+import com.meta.wearable.dat.camera.types.PhotoData
 import com.meta.wearable.dat.camera.types.StreamConfiguration
 import com.meta.wearable.dat.camera.types.VideoQuality
 import com.meta.wearable.dat.core.Wearables
 import com.meta.wearable.dat.core.selectors.AutoDeviceSelector
 import com.meta.wearable.dat.core.session.DeviceSession
+import com.meta.wearable.dat.core.session.DeviceSessionState
 import kotlinx.coroutines.launch
 
 /**
@@ -79,16 +82,17 @@ class GlassesActivity : AppCompatActivity() {
         lifecycleScope.launch {
             try {
                 val created = Wearables.createSession(AutoDeviceSelector())
-                val s = created.getOrElse { throw IllegalStateException(it.toString()) }
+                val s = created.getOrElse { throw IllegalStateException(it.message) }
                 session = s
                 s.start()
                 // The stream can only be added once the session has started: wait a moment.
                 var tries = 0
-                while (tries++ < 40 && s.state.value.toString() != "STARTED") kotlinx.coroutines.delay(250)
-                val added = s.addStream(StreamConfiguration(null, VideoQuality.MEDIUM, 24))
-                val st = added.getOrElse { throw IllegalStateException(it.toString()) }
+                while (tries++ < 40 && s.state.value != DeviceSessionState.STARTED) kotlinx.coroutines.delay(250)
+                val camera = s.addCamera(StreamConfiguration(videoQuality = VideoQuality.MEDIUM, frameRate = 24))
+                    .getOrElse { throw IllegalStateException(it.message) }
+                val st = camera.stream
                 stream = st
-                st.start().getOrElse { throw IllegalStateException(it.toString()) }
+                st.start().getOrElse { throw IllegalStateException(it.message) }
                 ready = true
                 say(L.t("הוידאו פועל. אפשר לצלם.", "Video is on. You can take a photo."))
             } catch (e: Throwable) { say("start: ${e.message}") }
@@ -100,9 +104,15 @@ class GlassesActivity : AppCompatActivity() {
         if (st == null || !ready) { say(L.t("קודם התחילו וידאו.", "Start the video first.")); return }
         lifecycleScope.launch {
             try {
-                val data = st.capturePhoto().getOrElse { throw IllegalStateException(it.toString()) }
-                val bytes = data.data
-                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                val data = st.capturePhoto().getOrElse { throw IllegalStateException(it.message) }
+                val bmp = when (data) {
+                    is PhotoData.Bitmap -> data.bitmap
+                    is PhotoData.HEIC -> {
+                        val buf = data.data.duplicate(); val bytes = ByteArray(buf.remaining()); buf.get(bytes)
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    }
+                    else -> null
+                }
                 if (bmp != null) { preview.setImageBitmap(bmp); say(L.t("התמונה התקבלה מהמשקפיים.", "Got the photo from the glasses.")) }
                 else say(L.t("התקבלו נתונים אבל לא תמונה שאפשר להציג.", "Got data, but not a photo that can be shown."))
             } catch (e: Throwable) { say("photo: ${e.message}") }
