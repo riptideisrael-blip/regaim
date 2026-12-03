@@ -1,0 +1,32 @@
+name: Glasses test build
+# Builds a separate copy of the app (com.regaim.app.glasses) for trying the Meta glasses, and publishes it as a release.
+on:
+  push:
+    branches: [glasses-build]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.9" }
+      - name: Laughter model
+        working-directory: regaim-app
+        run: |
+          mkdir -p app/src/main/assets
+          curl -fL --retry 3 -o app/src/main/assets/yamnet.tflite "https://storage.googleapis.com/download.tensorflow.org/models/tflite/task_library/audio_classification/android/lite-model_yamnet_classification_tflite_1.tflite"
+      - name: Build
+        working-directory: regaim-app
+        run: gradle :app:assembleGlasses --no-daemon
+      - run: cp regaim-app/app/build/outputs/apk/glasses/app-glasses.apk regaim-glasses.apk
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: glasses-test-${{ github.run_number }}
+          name: glasses-test-${{ github.run_number }}
+          files: regaim-glasses.apk
+          make_latest: false

@@ -71,6 +71,14 @@ android {
             ndk { abiFilters += listOf("x86_64") }
             matchingFallbacks += listOf("debug")
         }
+        // A separate copy of the app for trying the glasses next to the real one (its own name, its own data):
+        // the real app only updates from builds signed with its protected key.
+        create("glasses") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".glasses"
+            versionNameSuffix = " glasses"
+            matchingFallbacks += listOf("debug")
+        }
         getByName("release") {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
