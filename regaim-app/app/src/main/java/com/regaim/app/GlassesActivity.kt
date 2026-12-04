@@ -60,6 +60,7 @@ class GlassesActivity : AppCompatActivity() {
         col.addView(status)
         col.addView(button(L.t("1. חיבור למשקפיים", "1. Connect the glasses")) { connect() })
         col.addView(button(L.t("2. התחלת וידאו", "2. Start video")) { start() })
+        col.addView(button(L.t("6. ⭐ שמור רגע (15 שניות לפני ואחרי)", "6. ⭐ Save the moment (15 s before and after)")) { saveMoment() })
         col.addView(button(L.t("3. צילום תמונה", "3. Take a photo")) { photo() })
         col.addView(button(L.t("עצירה", "Stop")) { stop() })
         col.addView(button(L.t("5. שמירה ב-Moments", "5. Save to Moments")) { saveToMoments() })
@@ -68,7 +69,7 @@ class GlassesActivity : AppCompatActivity() {
         setContentView(ScrollView(this).apply { addView(col) })
         try {
             val r = Wearables.initialize(applicationContext)
-            r.errorOrNull()?.let { say("init: $it") }
+            r.errorOrNull()?.let { if (!it.toString().contains("ALREADY_INITIALIZED")) say("init: $it") }
             lifecycleScope.launch {
                 try { Wearables.registrationErrorStream.collect { say("register error: $it") } } catch (_: Throwable) {}
             }
@@ -136,7 +137,8 @@ class GlassesActivity : AppCompatActivity() {
                 window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 val t0 = System.currentTimeMillis()
                 var frames = 0L; var bytes = 0L; var size = ""; var lastErr2 = ""
-                launch { try { st.videoStream.collect { f -> frames++; bytes += f.buffer.remaining(); if (size.isEmpty()) size = "${f.width}x${f.height} compressed=${f.isCompressed}" } } catch (_: Throwable) {} }
+                buffer = GlassesBuffer()
+                launch { try { st.videoStream.collect { f -> buffer.push(f.buffer, f.width, f.height, f.presentationTimeUs, f.isCodecConfig); frames++; bytes += f.buffer.remaining(); if (size.isEmpty()) size = "${f.width}x${f.height} compressed=${f.isCompressed}" } } catch (_: Throwable) {} }
                 launch { try { st.errorStream.collect { e -> lastErr2 = e.toString() } } catch (_: Throwable) {} }
                 launch {
                     while (stream === st) {
@@ -144,7 +146,8 @@ class GlassesActivity : AppCompatActivity() {
                         val sec = (System.currentTimeMillis() - t0) / 1000
                         val fps = if (sec > 0) frames / sec else 0
                         say(L.t("הוידאו פועל", "Video on") + " · ${sec / 60}:${"%02d".format(sec % 60)}\n$frames frames · $fps fps · ${bytes / 1_000_000} MB\n$size" +
-                            (if (lastErr2.isNotEmpty()) "\nstream error: $lastErr2" else "") + "\nsession: ${s.state.value}")
+                            (if (lastErr2.isNotEmpty()) "\nstream error: $lastErr2" else "") + "\nsession: ${s.state.value}" +
+                            "\n${if (buffer.hevc == true) "HEVC" else "AVC"} · key frames ${buffer.keyFrames} · every ${buffer.lastKeyGapUs / 1000} ms" + (if (momentMsg.isNotEmpty()) "\n$momentMsg" else ""))
                     }
                 }
                 say(L.t("הוידאו פועל. אפשר לצלם.", "Video is on. You can take a photo."))
@@ -173,6 +176,37 @@ class GlassesActivity : AppCompatActivity() {
     }
 
     private var lastBmp: android.graphics.Bitmap? = null
+    private var buffer = GlassesBuffer()
+    @Volatile private var momentMsg = ""
+    @Volatile private var saving = false
+
+    /** Saves 15 s before the tap and 15 s after it from the glasses' running video into the Moments timeline. */
+    private fun saveMoment() {
+        val st = stream
+        if (st == null || !ready) { say(L.t("קודם התחילו וידאו (2).", "Start the video first (2).")); return }
+        if (saving) { say(L.t("כבר שומר רגע, רגע...", "Already saving a moment...")); return }
+        val b = buffer
+        val tap = b.latestPts()
+        if (tap < 0) { say(L.t("עוד אין וידאו.", "No video yet.")); return }
+        saving = true
+        momentMsg = L.t("⭐ רגע נתפס! מקליט עוד 15 שניות...", "⭐ Moment caught! Recording 15 more seconds...")
+        say(momentMsg)
+        lifecycleScope.launch {
+            try {
+                var waited = 0
+                while (b.latestPts() < tap + 15_000_000L && waited++ < 100 && stream === st) kotlinx.coroutines.delay(250)
+                val file = java.io.File(cacheDir, "glasses_moment_${System.currentTimeMillis()}.mp4")
+                val ms = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val d = b.save(tap - 15_000_000L, tap + 15_000_000L, file)
+                    NewMemory.video(applicationContext, file)
+                    d
+                }
+                momentMsg = L.t("✅ נשמר רגע של ${ms / 1000} שניות בציר הזמן.", "✅ Saved a ${ms / 1000}-second moment to the timeline.")
+            } catch (e: Throwable) {
+                momentMsg = "moment: ${e.message}"
+            } finally { saving = false; say(momentMsg) }
+        }
+    }
     private fun saveToMoments() {
         val b = lastBmp ?: run { say(L.t("אין עדיין תמונה. קודם 3.", "No photo yet. Tap 3 first.")); return }
         say(L.t("שומר...", "Saving..."))
