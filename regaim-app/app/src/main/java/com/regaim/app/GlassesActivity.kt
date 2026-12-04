@@ -123,6 +123,16 @@ class GlassesActivity : AppCompatActivity() {
                     cam = d.await()
                 }
                 if (cam != PermissionStatus.Granted) { say("camera permission: $cam"); return@launch }
+                // Sound from the glasses needs its own approval in Meta (separate from the camera).
+                withSound = true
+                var mic = Wearables.checkPermissionStatus(Permission.MICROPHONE).getOrNull()
+                if (mic != PermissionStatus.Granted) {
+                    say(L.t("מבקש הרשאת מיקרופון מ-Meta. אשרו שם וחזרו.", "Asking Meta for microphone permission. Approve there and come back."))
+                    val d2 = CompletableDeferred<PermissionStatus>(); permWait = d2
+                    camPermit.launch(Permission.MICROPHONE)
+                    mic = d2.await()
+                }
+                if (mic != PermissionStatus.Granted) withSound = false
                 val created = Wearables.createSession(AutoDeviceSelector())
                 val s = created.getOrElse { throw IllegalStateException(it.message) }
                 session = s
@@ -155,7 +165,7 @@ class GlassesActivity : AppCompatActivity() {
                         val fps = if (sec > 0) frames / sec else 0
                         say(L.t("הוידאו פועל", "Video on") + " · ${sec / 60}:${"%02d".format(sec % 60)}\n$frames frames · $fps fps · ${bytes / 1_000_000} MB\n$size" +
                             (if (lastErr2.isNotEmpty()) "\nstream error: $lastErr2" else "") + "\nsession: ${s.state.value}" +
-                            "\n${if (buffer.hevc == true) "HEVC" else "AVC"} · key frames ${buffer.keyFrames} · every ${buffer.lastKeyGapUs / 1000} ms · audio ${buffer.audioChunks}" + (if (momentMsg.isNotEmpty()) "\n$momentMsg" else ""))
+                            "\n" + (if (withSound) L.t("עם קול", "with sound") else L.t("בלי קול", "no sound")) + " · ${if (buffer.hevc == true) "HEVC" else "AVC"} · key frames ${buffer.keyFrames} · every ${buffer.lastKeyGapUs / 1000} ms · audio ${buffer.audioChunks}" + (if (momentMsg.isNotEmpty()) "\n$momentMsg" else ""))
                     }
                 }
                 say(L.t("הוידאו פועל. אפשר לצלם.", "Video is on. You can take a photo."))
