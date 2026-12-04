@@ -128,7 +128,7 @@ class GlassesActivity : AppCompatActivity() {
                 var tries = 0
                 while (tries++ < 60 && s.state.value != DeviceSessionState.STARTED && s.state.value != DeviceSessionState.STOPPED) kotlinx.coroutines.delay(250)
                 if (s.state.value != DeviceSessionState.STARTED) throw IllegalStateException("session ${s.state.value}")
-                val camera = s.addCamera(StreamConfiguration(videoQuality = VideoQuality.MEDIUM, frameRate = 24, compressVideo = true))
+                val camera = s.addCamera(StreamConfiguration(audioCodec = com.meta.wearable.dat.camera.types.AudioCodec.PCM(com.meta.wearable.dat.camera.types.AudioSampleRate.RATE_48000, 1), videoQuality = VideoQuality.HIGH, frameRate = 30, compressVideo = true))
                     .getOrElse { throw IllegalStateException(it.message) }
                 val st = camera.stream
                 stream = st
@@ -138,6 +138,7 @@ class GlassesActivity : AppCompatActivity() {
                 val t0 = System.currentTimeMillis()
                 var frames = 0L; var bytes = 0L; var size = ""; var lastErr2 = ""
                 buffer = GlassesBuffer()
+                launch { try { st.audioStream.collect { a -> buffer.pushAudio(a.buffer, a.presentationTimeUs) } } catch (_: Throwable) {} }
                 launch { try { st.videoStream.collect { f -> buffer.push(f.buffer, f.width, f.height, f.presentationTimeUs, f.isCodecConfig); frames++; bytes += f.buffer.remaining(); if (size.isEmpty()) size = "${f.width}x${f.height} compressed=${f.isCompressed}" } } catch (_: Throwable) {} }
                 launch { try { st.errorStream.collect { e -> lastErr2 = e.toString() } } catch (_: Throwable) {} }
                 launch {
@@ -147,7 +148,7 @@ class GlassesActivity : AppCompatActivity() {
                         val fps = if (sec > 0) frames / sec else 0
                         say(L.t("הוידאו פועל", "Video on") + " · ${sec / 60}:${"%02d".format(sec % 60)}\n$frames frames · $fps fps · ${bytes / 1_000_000} MB\n$size" +
                             (if (lastErr2.isNotEmpty()) "\nstream error: $lastErr2" else "") + "\nsession: ${s.state.value}" +
-                            "\n${if (buffer.hevc == true) "HEVC" else "AVC"} · key frames ${buffer.keyFrames} · every ${buffer.lastKeyGapUs / 1000} ms" + (if (momentMsg.isNotEmpty()) "\n$momentMsg" else ""))
+                            "\n${if (buffer.hevc == true) "HEVC" else "AVC"} · key frames ${buffer.keyFrames} · every ${buffer.lastKeyGapUs / 1000} ms · audio ${buffer.audioChunks}" + (if (momentMsg.isNotEmpty()) "\n$momentMsg" else ""))
                     }
                 }
                 say(L.t("הוידאו פועל. אפשר לצלם.", "Video is on. You can take a photo."))

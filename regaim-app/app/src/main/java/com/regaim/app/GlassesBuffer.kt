@@ -22,6 +22,23 @@ class GlassesBuffer(private val keepUs: Long = 36_000_000L) {
     var lastKeyGapUs = 0L; private set
     private var lastKeyPts = -1L
 
+    /** Sound from the glasses (16-bit PCM, already decoded by the toolkit). */
+    private class Pcm(val data: ByteArray, val ptsUs: Long)
+    private val pcm = ArrayDeque<Pcm>()
+    var sampleRate = 48_000
+    var channels = 1
+    var audioChunks = 0L; private set
+
+    @Synchronized
+    fun pushAudio(buf: ByteBuffer, ptsUs: Long) {
+        val b = buf.duplicate()
+        val bytes = ByteArray(b.remaining()); b.get(bytes)
+        if (bytes.isEmpty()) return
+        audioChunks++
+        pcm.addLast(Pcm(bytes, ptsUs))
+        while (pcm.size > 1 && ptsUs - pcm.first().ptsUs > keepUs) pcm.removeFirst()
+    }
+
     @Synchronized
     fun push(buf: ByteBuffer, w: Int, h: Int, ptsUs: Long, codecConfig: Boolean) {
         val b = buf.duplicate()
@@ -68,6 +85,10 @@ class GlassesBuffer(private val keepUs: Long = 36_000_000L) {
             list = all.subList(start, all.size).filter { it.ptsUs <= toUs }
         }
         if (list.isEmpty()) throw IllegalStateException("no frames")
+        val t0a = list.first().ptsUs
+        val tEnd = list.last().ptsUs
+        val sound: List<Pcm> = synchronized(this) { pcm.filter { it.ptsUs >= t0a && it.ptsUs <= tEnd + 100_000 } }
+        val aac = try { if (sound.isEmpty()) null else encodeAac(sound, t0a) } catch (_: Exception) { null }
         val mime = if (isHevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
         val fmt = MediaFormat.createVideoFormat(mime, width, height)
         val annexB = toAnnexB(cfg)
@@ -83,7 +104,12 @@ class GlassesBuffer(private val keepUs: Long = 36_000_000L) {
         val mux = MediaMuxer(out.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         try {
             val track = mux.addTrack(fmt)
+            val aTrack = aac?.let { mux.addTrack(it.first) } ?: -1
             mux.start()
+            if (aac != null) {
+                val ai = MediaCodec.BufferInfo()
+                for (o in aac.second) { ai.set(0, o.data.size, o.ptsUs, o.flags); mux.writeSampleData(aTrack, ByteBuffer.wrap(o.data), ai) }
+            }
             val t0 = list.first().ptsUs
             val info = MediaCodec.BufferInfo()
             var last = -1L
@@ -100,6 +126,63 @@ class GlassesBuffer(private val keepUs: Long = 36_000_000L) {
         } finally {
             try { mux.release() } catch (_: Exception) {}
         }
+    }
+
+    private class Out(val data: ByteArray, val ptsUs: Long, val flags: Int)
+
+    /** PCM → AAC (the format a phone plays everywhere), timed against the clip's first video frame. */
+    private fun encodeAac(sound: List<Pcm>, t0: Long): Pair<MediaFormat, List<Out>>? {
+        val f = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, channels)
+        f.setInteger(MediaFormat.KEY_AAC_PROFILE, android.media.MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+        f.setInteger(MediaFormat.KEY_BIT_RATE, 96_000)
+        f.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 64 * 1024)
+        val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+        val outs = ArrayList<Out>()
+        var outFmt: MediaFormat? = null
+        try {
+            enc.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            enc.start()
+            val bytesPerUs = sampleRate * channels * 2 / 1_000_000.0
+            // One continuous timeline from the first chunk (gaps are ignored; the glasses send steady audio).
+            val all = java.io.ByteArrayOutputStream(); sound.forEach { all.write(it.data) }
+            val data = all.toByteArray()
+            val startUs = (sound.first().ptsUs - t0).coerceAtLeast(0)
+            var pos = 0
+            var inputDone = false
+            val info = MediaCodec.BufferInfo()
+            var guard = 0
+            while (guard++ < 100_000) {
+                if (!inputDone) {
+                    val i = enc.dequeueInputBuffer(10_000)
+                    if (i >= 0) {
+                        val ib = enc.getInputBuffer(i)!!
+                        ib.clear()
+                        val n = minOf(ib.remaining() / 2 * 2, data.size - pos, 4096 * channels)
+                        val pts = startUs + (pos / bytesPerUs).toLong()
+                        if (n <= 0) { enc.queueInputBuffer(i, 0, 0, pts, MediaCodec.BUFFER_FLAG_END_OF_STREAM); inputDone = true }
+                        else { ib.put(data, pos, n); enc.queueInputBuffer(i, 0, n, pts, 0); pos += n }
+                    }
+                }
+                val o = enc.dequeueOutputBuffer(info, 10_000)
+                if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) outFmt = enc.outputFormat
+                else if (o >= 0) {
+                    if (info.size > 0 && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                        val ob = enc.getOutputBuffer(o)!!
+                        ob.position(info.offset); ob.limit(info.offset + info.size)
+                        val bytes = ByteArray(info.size); ob.get(bytes)
+                        outs.add(Out(bytes, info.presentationTimeUs, info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME))
+                    }
+                    enc.releaseOutputBuffer(o, false)
+                    if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
+                }
+            }
+        } finally {
+            try { enc.stop() } catch (_: Exception) {}
+            try { enc.release() } catch (_: Exception) {}
+        }
+        val fm = outFmt ?: return null
+        if (outs.isEmpty()) return null
+        return fm to outs
     }
 
     companion object {
