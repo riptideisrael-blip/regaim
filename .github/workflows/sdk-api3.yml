@@ -1,0 +1,21 @@
+name: SDK API 3 (temporary)
+on:
+  push:
+    branches: [sdk-api3]
+jobs:
+  api:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - name: Print
+        run: |
+          mkdir -p /tmp/sdk && cd /tmp/sdk
+          for a in mwdat-core mwdat-camera; do
+            curl -fsSL -o $a.aar "https://repo1.maven.org/maven2/com/meta/wearable/$a/1.1.0/$a-1.1.0.aar"
+            mkdir $a && (cd $a && unzip -oq ../$a.aar)
+          done
+          CP=mwdat-core/classes.jar:mwdat-camera/classes.jar
+          for c in $(unzip -l mwdat-camera/classes.jar | awk '{print $4}' | grep -iE 'audio' | grep -E '\.class$' | sed 's/\.class$//; s#/#.#g'); do echo "--- $c"; javap -public -cp $CP "$c" 2>&1 | head -30; done
+          echo "=== strings mentioning audio/sample rate"
+          unzip -p mwdat-camera/classes.jar | strings | grep -iE 'sample|audio|pcm|opus|aac|hfp|khz' | sort -u | head -60
