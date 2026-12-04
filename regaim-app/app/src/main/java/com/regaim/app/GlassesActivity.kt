@@ -111,6 +111,10 @@ class GlassesActivity : AppCompatActivity() {
                 try { stream?.stop() } catch (_: Throwable) {}
                 try { session?.stop() } catch (_: Throwable) {}
                 stream = null; session = null; ready = false
+                if (withSound && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    permit.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                    say(L.t("אשרו גישה למיקרופון ולחצו שוב על 2.", "Allow the microphone and tap 2 again.")); return@launch
+                }
                 var cam = Wearables.checkPermissionStatus(Permission.CAMERA).getOrNull()
                 if (cam != PermissionStatus.Granted) {
                     say(L.t("מבקש הרשאת מצלמה מ-Meta. אשרו שם וחזרו.", "Asking Meta for camera permission. Approve there and come back."))
@@ -128,7 +132,7 @@ class GlassesActivity : AppCompatActivity() {
                 var tries = 0
                 while (tries++ < 60 && s.state.value != DeviceSessionState.STARTED && s.state.value != DeviceSessionState.STOPPED) kotlinx.coroutines.delay(250)
                 if (s.state.value != DeviceSessionState.STARTED) throw IllegalStateException("session ${s.state.value}")
-                val camera = s.addCamera(StreamConfiguration(audioCodec = com.meta.wearable.dat.camera.types.AudioCodec.PCM(com.meta.wearable.dat.camera.types.AudioSampleRate.RATE_48000, 1), videoQuality = VideoQuality.HIGH, frameRate = 30, compressVideo = true))
+                val camera = s.addCamera(if (withSound) StreamConfiguration(audioCodec = com.meta.wearable.dat.camera.types.AudioCodec.PCM(com.meta.wearable.dat.camera.types.AudioSampleRate.RATE_48000, 1), videoQuality = VideoQuality.HIGH, frameRate = 30, compressVideo = true) else StreamConfiguration(videoQuality = VideoQuality.HIGH, frameRate = 30, compressVideo = true))
                     .getOrElse { throw IllegalStateException(it.message) }
                 val st = camera.stream
                 stream = st
@@ -140,7 +144,10 @@ class GlassesActivity : AppCompatActivity() {
                 buffer = GlassesBuffer()
                 launch { try { st.audioStream.collect { a -> buffer.pushAudio(a.buffer, a.presentationTimeUs) } } catch (_: Throwable) {} }
                 launch { try { st.videoStream.collect { f -> buffer.push(f.buffer, f.width, f.height, f.presentationTimeUs, f.isCodecConfig); frames++; bytes += f.buffer.remaining(); if (size.isEmpty()) size = "${f.width}x${f.height} compressed=${f.isCompressed}" } } catch (_: Throwable) {} }
-                launch { try { st.errorStream.collect { e -> lastErr2 = e.toString() } } catch (_: Throwable) {} }
+                launch { try { st.errorStream.collect { e -> lastErr2 = e.toString()
+                    // The glasses refused the sound: next start goes without it, so the video still works.
+                    if (lastErr2.contains("PERMISSIONS_DENIED") && frames == 0L && withSound) { withSound = false; lastErr2 += L.t(" → לחצו עצירה ואז 2 (בלי קול)", " → tap Stop, then 2 (no sound)") }
+                } } catch (_: Throwable) {} }
                 launch {
                     while (stream === st) {
                         kotlinx.coroutines.delay(5000)
@@ -178,6 +185,7 @@ class GlassesActivity : AppCompatActivity() {
 
     private var lastBmp: android.graphics.Bitmap? = null
     private var buffer = GlassesBuffer()
+    @Volatile private var withSound = true
     @Volatile private var momentMsg = ""
     @Volatile private var saving = false
 
