@@ -1,0 +1,26 @@
+name: SDK API 5 (temporary)
+on:
+  push:
+    branches: [sdk-api5]
+jobs:
+  api:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - name: Print
+        run: |
+          mkdir -p /tmp/sdk && cd /tmp/sdk
+          get() { for t in 1 2 3 4 5; do curl -fsSL -A "Mozilla/5.0" -o "$2" "$1" && return 0; sleep 20; done; return 1; }
+          for a in mwdat-core mwdat-camera mwdat-inputs mwdat-speech mwdat-display mwdat-motion; do
+            get "https://repo1.maven.org/maven2/com/meta/wearable/$a/maven-metadata.xml" $a.xml && echo "== $a $(grep -o '<latest>[^<]*' $a.xml)" || { echo "== $a missing"; continue; }
+            v=$(grep -o '<latest>[^<]*' $a.xml | cut -d'>' -f2)
+            get "https://repo1.maven.org/maven2/com/meta/wearable/$a/$v/$a-$v.aar" $a.aar && mkdir $a && (cd $a && unzip -oq ../$a.aar)
+          done
+          CP=$(ls */classes.jar | tr '\n' ':')
+          for a in mwdat-inputs mwdat-speech; do
+            [ -f $a/classes.jar ] || continue
+            for c in $(unzip -l $a/classes.jar | awk '{print $4}' | grep -E '\.class$' | grep -v internal | grep -v '\$[0-9]' | sed 's/\.class$//; s#/#.#g'); do echo "--- $c"; javap -public -cp $CP "$c" 2>&1 | grep -v 'access\$\|\$default' | head -25; done
+          done
+          for c in $(unzip -l mwdat-camera/classes.jar | awk '{print $4}' | grep -iE 'capture|PhotoData|StreamConfiguration|VideoQuality|Resolution' | grep -E '\.class$' | grep -v internal | grep -v '\$[0-9]' | sed 's/\.class$//; s#/#.#g'); do echo "--- $c"; javap -public -cp $CP "$c" 2>&1 | grep -v 'access\$\|\$default' | head -25; done
+          for c in $(unzip -l mwdat-core/classes.jar | awk '{print $4}' | grep -E 'voiceinvocations/types' | grep -E '\.class$' | grep -v '\$[0-9]' | sed 's/\.class$//; s#/#.#g'); do echo "--- $c"; javap -public -cp $CP "$c" 2>&1 | grep -v 'access\$\|\$default' | head -20; done
