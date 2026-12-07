@@ -56,9 +56,6 @@ class GlassesActivity : AppCompatActivity() {
 
     private lateinit var status: TextView
     private lateinit var preview: ImageView
-    private var session: DeviceSession? = null
-    private var stream: Stream? = null
-    private var ready = false
 
     private val permit = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { say(L.t("ההרשאה עודכנה. לחצו שוב.", "Permission updated. Tap again.")) }
 
@@ -122,10 +119,12 @@ class GlassesActivity : AppCompatActivity() {
     }
 
     private fun start() {
-        releaseGlasses()
-        startJob = lifecycleScope.launch {
-            var lastErr = ""
+        if (GlassesService.running) { say(L.t("כבר פועל ברקע.", "Already running in the background.")); return }
+        lifecycleScope.launch {
             try {
+                if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    permit.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS)); return@launch
+                }
                 if (withSound && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                     permit.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
                     say(L.t("אשרו גישה למיקרופון ולחצו שוב על 2.", "Allow the microphone and tap 2 again.")); return@launch
@@ -138,8 +137,6 @@ class GlassesActivity : AppCompatActivity() {
                     cam = d.await()
                 }
                 if (cam != PermissionStatus.Granted) { say("camera permission: $cam"); return@launch }
-                // Sound from the glasses needs its own approval in Meta (separate from the camera).
-                withSound = true
                 var mic = Wearables.checkPermissionStatus(Permission.MICROPHONE).getOrNull()
                 if (mic != PermissionStatus.Granted) {
                     say(L.t("מבקש הרשאת מיקרופון מ-Meta. אשרו שם וחזרו.", "Asking Meta for microphone permission. Approve there and come back."))
@@ -147,159 +144,24 @@ class GlassesActivity : AppCompatActivity() {
                     camPermit.launch(Permission.MICROPHONE)
                     mic = d2.await()
                 }
-                if (mic != PermissionStatus.Granted) withSound = false
-                val created = Wearables.createSession(AutoDeviceSelector())
-                val s = created.getOrElse { throw IllegalStateException(it.message) }
-                session = s
-                launch { try { s.errors.collect { lastErr = it.toString() } } catch (_: Throwable) {} }
-                s.start()
-                // The stream can only be added once the session has started: wait a moment.
-                var tries = 0
-                while (tries++ < 60 && s.state.value != DeviceSessionState.STARTED && s.state.value != DeviceSessionState.STOPPED) kotlinx.coroutines.delay(250)
-                if (s.state.value != DeviceSessionState.STARTED) throw IllegalStateException("session ${s.state.value}")
-                val camera = s.addCamera(if (withSound) StreamConfiguration(audioCodec = com.meta.wearable.dat.camera.types.AudioCodec.PCM(com.meta.wearable.dat.camera.types.AudioSampleRate.RATE_48000, 1), videoQuality = VideoQuality.HIGH, frameRate = 30, compressVideo = true) else StreamConfiguration(videoQuality = VideoQuality.HIGH, frameRate = 30, compressVideo = true))
-                    .getOrElse { throw IllegalStateException(it.message) }
-                cam0 = camera
-                val st = camera.stream
-                stream = st
-                st.start().getOrElse { throw IllegalStateException(it.message) }
-                ready = true
-                window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                val t0 = System.currentTimeMillis()
-                var frames = 0L; var bytes = 0L; var size = ""; var lastErr2 = ""
-                buffer = GlassesBuffer()
-                launch { try { st.audioStream.collect { a -> buffer.pushAudio(a.buffer, a.presentationTimeUs) } } catch (_: Throwable) {} }
-                launch { try { st.videoStream.collect { f -> buffer.push(f.buffer, f.width, f.height, f.presentationTimeUs, f.isCodecConfig); frames++; bytes += f.buffer.remaining(); if (size.isEmpty()) size = "${f.width}x${f.height} compressed=${f.isCompressed}" } } catch (_: Throwable) {} }
-                launch { try { st.errorStream.collect { e -> lastErr2 = e.toString()
-                    // The glasses refused the sound: next start goes without it, so the video still works.
-                    if (lastErr2.contains("PERMISSIONS_DENIED") && frames == 0L && withSound) { withSound = false; lastErr2 += L.t(" → לחצו עצירה ואז 2 (בלי קול)", " → tap Stop, then 2 (no sound)") }
-                } } catch (_: Throwable) {} }
-                launch {
-                    while (stream === st) {
-                        kotlinx.coroutines.delay(5000)
-                        val sec = (System.currentTimeMillis() - t0) / 1000
-                        val fps = if (sec > 0) frames / sec else 0
-                        say(L.t("הוידאו פועל", "Video on") + " · ${sec / 60}:${"%02d".format(sec % 60)}\n$frames frames · $fps fps · ${bytes / 1_000_000} MB\n$size" +
-                            (if (lastErr2.isNotEmpty()) "\nstream error: $lastErr2" else "") + "\nsession: ${s.state.value}" +
-                            "\n" + (if (withSound) L.t("עם קול", "with sound") else L.t("בלי קול", "no sound")) + " · ${if (buffer.hevc == true) "HEVC" else "AVC"} · key frames ${buffer.keyFrames} · every ${buffer.lastKeyGapUs / 1000} ms · audio ${buffer.audioChunks}" + (if (momentMsg.isNotEmpty()) "\n$momentMsg" else "") +
-                            (if (trigger.isNotEmpty()) "\n$trigger" else "") + (if (heard.isNotEmpty()) "\n" + L.t("שמעתי: ", "Heard: ") + heard.take(80) else ""))
-                    }
-                }
-                // Sharp photos: the camera's full-resolution capture (not a frame from the stream).
-                try {
-                    val ph = camera.photo
-                    launch { try { ph.photoStream.collect { d -> onSharpPhoto(d.imageData) } } catch (_: Throwable) {} }
-                    launch { try { ph.errors.collect { e -> say("photo: $e") } } catch (_: Throwable) {} }
-                } catch (e: Throwable) { trigger = "photo setup: ${e.message}" }
-                // The glasses' capture button saves a moment.
-                try {
-                    val inp = s.addInputs(InputsConfiguration(setOf(InputSource.CAPTURE_BUTTON), false)).getOrElse { throw IllegalStateException(it.message) }
-                    launch { try { inp.events.collect { ev ->
-                        if (ev is InputEvent.Capture) {
-                            trigger = L.t("🔘 כפתור: ", "🔘 Button: ") + ev.pressType
-                            if (ev.pressType == CapturePressType.HOLD) photo() else saveMoment()
-                        }
-                    } } catch (_: Throwable) {} }
-                    launch { try { inp.errors.collect { e -> if (e != null) trigger = "button: $e" } } catch (_: Throwable) {} }
-                } catch (e: Throwable) { trigger = "button: ${e.message}" }
-                // Speech from the glasses: "save moment" / "שמור רגע" saves a moment.
-                try {
-                    val sp = s.addSpeech(SpeechConfiguration()).getOrElse { throw IllegalStateException(it.message) }
-                    speech = sp
-                    sp.start().getOrElse { throw IllegalStateException(it.message) }
-                    launch { try { sp.transcriptions.collect { t ->
-                        val text = t?.text ?: return@collect
-                        if (text.isNotBlank()) heard = text
-                        if (isSaveCommand(text)) {
-                            val now = System.currentTimeMillis()
-                            if (now - lastVoice > 8000) { lastVoice = now; trigger = L.t("🗣 נשמע: ", "🗣 Heard: ") + text; saveMoment() }
-                        }
-                    } } catch (_: Throwable) {} }
-                    launch { try { sp.errors.collect { e -> if (e != null) heard = "speech: $e" } } catch (_: Throwable) {} }
-                } catch (e: Throwable) { heard = "speech: ${e.message}" }
-                say(L.t("פועל. אפשר לשמור רגע.", "Running. You can save a moment."))
-            } catch (e: Throwable) { say("start: ${e.message}" + if (lastErr.isNotEmpty()) "\nerror: $lastErr" else "" + if (lastErr.contains("UPDATE_REQUIRED")) L.t("\nלחצו על 4 לעדכון.", "\nTap 4 to update.") else "") }
+                GlassesService.start(applicationContext, mic == PermissionStatus.Granted)
+                say(L.t("מתחיל...", "Starting..."))
+            } catch (e: Throwable) { say("start: ${e.message}") }
         }
     }
 
     private fun photo() {
-        val cam = cam0
-        if (cam == null || !ready) { say(L.t("קודם ללחוץ על 2.", "Tap 2 first.")); return }
-        try {
-            say(L.t("📷 מצלם באיכות מלאה...", "📷 Taking a full-quality photo..."))
-            cam.photo.capturePhoto(PhotoResolution.FULL, PhotoQuality.HIGH)
-        } catch (e: Throwable) { say("photo: ${e.message}") }
+        if (!GlassesService.running) { say(L.t("קודם ללחוץ על 2.", "Tap 2 first.")); return }
+        GlassesService.photo(this)
     }
 
-    /** A full-resolution photo arrived: turn it upright and save it straight into the timeline. */
-    private fun onSharpPhoto(bytes: ByteArray) {
-        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            try {
-                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: throw IllegalStateException("not an image (${bytes.size} bytes)")
-                val orient = try { android.media.ExifInterface(java.io.ByteArrayInputStream(bytes)).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 0) } catch (_: Throwable) { 0 }
-                val deg = when (orient) {
-                    android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-                    android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-                    android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-                    else -> if (bmp.width > bmp.height) 90f else 0f   // the glasses shoot portrait
-                }
-                val up = if (deg == 0f) bmp else android.graphics.Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, android.graphics.Matrix().apply { postRotate(deg) }, true)
-                val out = java.io.ByteArrayOutputStream()
-                up.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, out)
-                NewMemory.photo(applicationContext, out.toByteArray())
-                val small = android.graphics.Bitmap.createScaledBitmap(up, 720, (720f * up.height / up.width).toInt(), true)
-                runOnUiThread { preview.setImageBitmap(small) }
-                momentMsg = L.t("✅ תמונה ${up.width}x${up.height} נשמרה בציר הזמן.", "✅ ${up.width}x${up.height} photo saved to the timeline.")
-                say(momentMsg)
-            } catch (e: Throwable) { say("photo: ${e.message}") }
-        }
-    }
-
-    private fun isSaveCommand(t: String): Boolean {
-        val x = t.lowercase().replace(Regex("[^a-z\u0590-\u05ff ]"), " ").replace(Regex("\\s+"), " ")
-        return listOf("save moment", "save the moment", "save a moment", "save this moment", "שמור רגע", "תשמור רגע", "שמור את הרגע", "תשמור את הרגע").any { x.contains(it) }
-    }
-
-    private var cam0: Camera? = null
-    private var speech: Speech? = null
-    private var startJob: Job? = null
-    @Volatile private var trigger = ""
-    @Volatile private var heard = ""
-    @Volatile private var lastVoice = 0L
-
-    private var lastBmp: android.graphics.Bitmap? = null
-    private var buffer = GlassesBuffer()
-    @Volatile private var withSound = true
-    @Volatile private var momentMsg = ""
-    @Volatile private var saving = false
-
-    /** Saves 15 s before the tap and 15 s after it from the glasses' running video into the Moments timeline. */
     private fun saveMoment() {
-        val st = stream
-        if (st == null || !ready) { say(L.t("קודם התחילו וידאו (2).", "Start the video first (2).")); return }
-        if (saving) { say(L.t("כבר שומר רגע, רגע...", "Already saving a moment...")); return }
-        val b = buffer
-        val tap = b.latestPts()
-        if (tap < 0) { say(L.t("עוד אין וידאו.", "No video yet.")); return }
-        saving = true
-        momentMsg = L.t("⭐ רגע נתפס! מקליט עוד 15 שניות...", "⭐ Moment caught! Recording 15 more seconds...")
-        say(momentMsg)
-        lifecycleScope.launch {
-            try {
-                var waited = 0
-                while (b.latestPts() < tap + 15_000_000L && waited++ < 100 && stream === st) kotlinx.coroutines.delay(250)
-                val file = java.io.File(cacheDir, "glasses_moment_${System.currentTimeMillis()}.mp4")
-                val ms = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    val d = b.save(tap - 15_000_000L, tap + 15_000_000L, file)
-                    NewMemory.video(applicationContext, file)
-                    d
-                }
-                momentMsg = L.t("✅ נשמר רגע של ${ms / 1000} שניות בציר הזמן.", "✅ Saved a ${ms / 1000}-second moment to the timeline.")
-            } catch (e: Throwable) {
-                momentMsg = "moment: ${e.message}"
-            } finally { saving = false; say(momentMsg) }
-        }
+        if (!GlassesService.running) { say(L.t("קודם ללחוץ על 2.", "Tap 2 first.")); return }
+        GlassesService.moment(this)
     }
+
+    private var withSound = true
+
     private fun updateGlasses() {
         try {
             val a = Wearables.openDATGlassesAppUpdate(this)
@@ -309,34 +171,34 @@ class GlassesActivity : AppCompatActivity() {
         } catch (e: Throwable) { say("update: ${e.message}") }
     }
 
-    /** Closes everything this screen opened on the glasses, so Meta AI can use them again (import, calls). */
-    private fun releaseGlasses() {
-        val s0 = session
-        try { speech?.stop() } catch (_: Throwable) {}
-        try { s0?.removeSpeech() } catch (_: Throwable) {}
-        try { s0?.removeInputs() } catch (_: Throwable) {}
-        try { stream?.stop() } catch (_: Throwable) {}
-        try { cam0?.stop() } catch (_: Throwable) {}
-        try { s0?.stop() } catch (_: Throwable) {}
-        try { startJob?.cancel() } catch (_: Throwable) {}
-        speech = null; cam0 = null; stream = null; session = null; startJob = null; ready = false
-        trigger = ""; heard = ""
-        runOnUiThread { window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
-    }
-
     private fun stop() {
-        releaseGlasses()
-        say(L.t("⏹ נעצר. המשקפיים פנויים (אפשר לייבא ב-Meta AI).", "⏹ Stopped. The glasses are free (you can import in Meta AI)."))
+        GlassesService.stop(this)
+        say(L.t("⏹ עוצר...", "⏹ Stopping..."))
     }
 
     /** Stop, and remove this app's link to the glasses in Meta AI. Connect again with 1. */
     private fun disconnect() {
-        releaseGlasses()
+        GlassesService.stop(this)
         try {
             Wearables.startUnregistration(this)
             say(L.t("🔌 נשלחה בקשת ניתוק ל-Meta AI. אשרו שם. לחיבור מחדש: 1.", "🔌 Disconnect request sent to Meta AI. Approve there. To connect again: 1."))
         } catch (e: Throwable) { say("disconnect: ${e.message}") }
     }
 
-    override fun onDestroy() { releaseGlasses(); super.onDestroy() }
+    private var lastShown: android.graphics.Bitmap? = null
+    private var ticker: kotlinx.coroutines.Job? = null
+
+    override fun onResume() {
+        super.onResume()
+        ticker = lifecycleScope.launch {
+            while (true) {
+                val st = GlassesService.status
+                if (st.isNotEmpty()) status.text = st
+                GlassesService.preview?.let { if (it !== lastShown) { lastShown = it; preview.setImageBitmap(it) } }
+                kotlinx.coroutines.delay(1000)
+            }
+        }
+    }
+
+    override fun onPause() { ticker?.cancel(); super.onPause() }
 }
