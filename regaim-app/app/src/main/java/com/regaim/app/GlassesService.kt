@@ -71,6 +71,13 @@ class GlassesService : Service() {
             androidx.core.content.ContextCompat.startForegroundService(ctx, Intent(ctx, GlassesService::class.java).setAction(ACT_START).putExtra(EXTRA_SOUND, sound))
         fun moment(ctx: Context) { if (running) ctx.startService(Intent(ctx, GlassesService::class.java).setAction(ACT_MOMENT)) }
         fun photo(ctx: Context) { if (running) ctx.startService(Intent(ctx, GlassesService::class.java).setAction(ACT_PHOTO)) }
+        /** The moments saved from the glasses, newest first (ids in the timeline). */
+        fun savedIds(ctx: Context): List<String> =
+            (ctx.getSharedPreferences("glasses", Context.MODE_PRIVATE).getString("ids", "") ?: "").split(',').filter { it.isNotBlank() }
+        private fun remember(ctx: Context, id: String) {
+            val p = ctx.getSharedPreferences("glasses", Context.MODE_PRIVATE)
+            p.edit().putString("ids", (listOf(id) + savedIds(ctx).filter { it != id }).take(500).joinToString(",")).apply()
+        }
         fun stop(ctx: Context) { if (running) ctx.startService(Intent(ctx, GlassesService::class.java).setAction(ACT_STOP)) }
     }
 
@@ -245,7 +252,7 @@ class GlassesService : Service() {
                 val file = java.io.File(cacheDir, "glasses_moment_${System.currentTimeMillis()}.mp4")
                 val ms = withContext(Dispatchers.IO) {
                     val d = b.save(tap - 15_000_000L, tap + 15_000_000L, file)
-                    NewMemory.video(applicationContext, file)
+                    remember(applicationContext, NewMemory.video(applicationContext, file).id)
                     d
                 }
                 moments++
@@ -275,7 +282,7 @@ class GlassesService : Service() {
                 val up = if (deg == 0f) bmp else Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, android.graphics.Matrix().apply { postRotate(deg) }, true)
                 val out = java.io.ByteArrayOutputStream()
                 up.compress(Bitmap.CompressFormat.JPEG, 95, out)
-                NewMemory.photo(applicationContext, out.toByteArray())
+                remember(applicationContext, NewMemory.photo(applicationContext, out.toByteArray()).id)
                 preview = Bitmap.createScaledBitmap(up, 720, (720f * up.height / up.width).toInt(), true)
                 moments++
                 info = L.t("✅ תמונה ${up.width}x${up.height} נשמרה.", "✅ ${up.width}x${up.height} photo saved.")

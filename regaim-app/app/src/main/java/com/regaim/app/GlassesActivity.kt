@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -79,6 +80,25 @@ class GlassesActivity : AppCompatActivity() {
         })
         preview = ImageView(this).apply { adjustViewBounds = true }
         col.addView(preview, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        // The moments saved from the glasses, right here: tap to watch, hold to mark or delete.
+        col.addView(TextView(this).apply { textSize = 20f; text = L.t("הרגעים מהמשקפיים", "Moments from the glasses"); setPadding(0, dp(28), 0, dp(8)) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        val chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf(0 to L.t("הכל", "All"), 1 to L.t("🎬 סרטונים", "🎬 Videos"), 2 to L.t("📷 תמונות", "📷 Photos"), 3 to L.t("⭐ מועדפים", "⭐ Favorites")).forEach { (k, t) ->
+            chips.addView(TextView(this).apply {
+                text = t; textSize = 14f; setPadding(dp(14), dp(8), dp(14), dp(8)); tag = k
+                setOnClickListener { filter = k; drawChips(chips); drawGallery() }
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) })
+        }
+        chips.addView(TextView(this).apply {
+            textSize = 14f; setPadding(dp(14), dp(8), dp(14), dp(8)); text = L.t("↕ חדש קודם", "↕ Newest first")
+            setOnClickListener { newestFirst = !newestFirst; text = if (newestFirst) L.t("↕ חדש קודם", "↕ Newest first") else L.t("↕ ישן קודם", "↕ Oldest first"); drawGallery() }
+        })
+        drawChips(chips)
+        col.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        gallery = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(8), 0, 0) }
+        col.addView(gallery, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         // Rarely needed: kept small at the bottom.
         val more = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
         details = TextView(this).apply { textSize = 12f; setTextColor(Color.GRAY); setPadding(0, dp(8), 0, dp(8)) }
@@ -90,6 +110,85 @@ class GlassesActivity : AppCompatActivity() {
         setContentView(ScrollView(this).apply { addView(col) })
         try { Wearables.initialize(applicationContext) } catch (_: Throwable) {}
         render()
+    }
+
+    private lateinit var gallery: LinearLayout
+    private var filter = 0
+    private var newestFirst = true
+    private var shownKey = ""
+    private val thumbs = HashMap<String, android.graphics.Bitmap?>()
+
+    private fun drawChips(row: LinearLayout) {
+        for (i in 0 until row.childCount) {
+            val v = row.getChildAt(i) as TextView
+            val on = v.tag == filter
+            v.background = pill(Color.parseColor(if (on) "#2E9E5B" else "#ECEFF3")).apply { cornerRadius = dp(18).toFloat() }
+            v.setTextColor(if (on) Color.WHITE else Color.DKGRAY)
+        }
+    }
+
+    /** Redraws the grid of glasses moments (3 across), loading the small pictures in the background. */
+    private fun drawGallery(force: Boolean = true) {
+        lifecycleScope.launch {
+            val list = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val all = MemoryStore.all(applicationContext).associateBy { it.id }
+                var ms = GlassesService.savedIds(applicationContext).mapNotNull { all[it] }
+                ms = when (filter) {
+                    1 -> ms.filter { it.mediaType == "video" }
+                    2 -> ms.filter { it.mediaType != "video" }
+                    3 -> ms.filter { it.favorite }
+                    else -> ms
+                }
+                ms = if (newestFirst) ms.sortedByDescending { it.time } else ms.sortedBy { it.time }
+                ms.forEach { m -> if (!thumbs.containsKey(m.id)) thumbs[m.id] = try {
+                    BitmapFactory.Options().let { o -> o.inSampleSize = 2; BitmapFactory.decodeFile(m.thumb, o) }
+                } catch (_: Throwable) { null } }
+                ms
+            }
+            val key = list.joinToString { it.id + it.favorite } + filter + newestFirst
+            if (!force && key == shownKey) return@launch
+            shownKey = key
+            gallery.removeAllViews()
+            if (list.isEmpty()) {
+                gallery.addView(TextView(this@GlassesActivity).apply {
+                    textSize = 15f; setTextColor(Color.GRAY); setPadding(0, dp(12), 0, dp(12))
+                    text = if (filter == 0) L.t("עוד אין רגעים. הפעילו את מצב הרגעים ואמרו \"שמור רגע\".", "No moments yet. Turn on moment mode and say \"save moment\".")
+                        else L.t("אין כאן רגעים.", "Nothing here.")
+                })
+                return@launch
+            }
+            val size = (resources.displayMetrics.widthPixels - dp(48) - dp(12)) / 3
+            list.chunked(3).forEach { rowItems ->
+                val row = LinearLayout(this@GlassesActivity).apply { orientation = LinearLayout.HORIZONTAL }
+                rowItems.forEach { m ->
+                    val cell = android.widget.FrameLayout(this@GlassesActivity)
+                    cell.addView(ImageView(this@GlassesActivity).apply {
+                        scaleType = ImageView.ScaleType.CENTER_CROP; setBackgroundColor(Color.parseColor("#DDE2E8"))
+                        thumbs[m.id]?.let { setImageBitmap(it) }
+                    }, android.widget.FrameLayout.LayoutParams(size, size))
+                    val badge = (if (m.mediaType == "video") "▶ ${m.durationMs / 1000}″" else "📷") + (if (m.favorite) " ⭐" else "")
+                    cell.addView(TextView(this@GlassesActivity).apply {
+                        text = badge; textSize = 12f; setTextColor(Color.WHITE); setShadowLayer(4f, 0f, 0f, Color.BLACK); setPadding(dp(6), dp(4), dp(6), dp(4))
+                    }, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START))
+                    cell.setOnClickListener { MomentActivity.open(this@GlassesActivity, m.id) }
+                    cell.setOnLongClickListener { momentMenu(m); true }
+                    row.addView(cell, LinearLayout.LayoutParams(size, size).apply { marginEnd = dp(6); bottomMargin = dp(6) })
+                }
+                gallery.addView(row)
+            }
+        }
+    }
+
+    private fun momentMenu(m: Memory) {
+        val fav = if (m.favorite) L.t("הסרה ממועדפים", "Remove from favorites") else L.t("⭐ הוספה למועדפים", "⭐ Add to favorites")
+        android.app.AlertDialog.Builder(this)
+            .setItems(arrayOf(L.t("▶ צפייה", "▶ Watch"), fav, L.t("🗑 מחיקה (לסל המחזור)", "🗑 Delete (to the trash)"))) { _, w ->
+                when (w) {
+                    0 -> MomentActivity.open(this, m.id)
+                    1 -> { MemoryStore.update(this, m.copy(favorite = !m.favorite)); drawGallery() }
+                    2 -> { MemoryStore.moveToTrash(this, setOf(m.id)); thumbs.remove(m.id); drawGallery() }
+                }
+            }.show()
     }
 
     private fun link(text: String, onClick: () -> Unit) = TextView(this).apply {
@@ -168,7 +267,16 @@ class GlassesActivity : AppCompatActivity() {
     private var ticker: Job? = null
     override fun onResume() {
         super.onResume()
-        ticker = lifecycleScope.launch { while (true) { render(); delay(1000) } }
+        drawGallery()
+        ticker = lifecycleScope.launch {
+            var seen = GlassesService.savedIds(applicationContext).size
+            while (true) {
+                render()
+                val n = GlassesService.savedIds(applicationContext).size
+                if (n != seen) { seen = n; drawGallery() }
+                delay(1000)
+            }
+        }
     }
     override fun onPause() { ticker?.cancel(); super.onPause() }
 }
