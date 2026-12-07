@@ -208,7 +208,7 @@ class GlassesActivity : AppCompatActivity() {
                     speech = sp
                     sp.start().getOrElse { throw IllegalStateException(it.message) }
                     launch { try { sp.transcriptions.collect { t ->
-                        val text = t.text ?: return@collect
+                        val text = t?.text ?: return@collect
                         if (text.isNotBlank()) heard = text
                         if (isSaveCommand(text)) {
                             val now = System.currentTimeMillis()
