@@ -139,6 +139,8 @@ dependencies {
     // Meta's toolkit for the glasses (camera and microphone), from Maven Central. Developer Mode only for now.
     implementation("com.meta.wearable:mwdat-core:1.1.0")
     implementation("com.meta.wearable:mwdat-camera:1.1.0")
+    implementation("com.meta.wearable:mwdat-inputs:1.1.0")
+    implementation("com.meta.wearable:mwdat-speech:1.1.0")
 }
 
 // The app's font (SIL Open Font License, from Google Fonts): Heebo, for all text and headings.

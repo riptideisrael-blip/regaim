@@ -17,7 +17,21 @@ import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import com.meta.wearable.dat.camera.Camera
 import com.meta.wearable.dat.camera.Stream
+import com.meta.wearable.dat.camera.photo.types.PhotoQuality
+import com.meta.wearable.dat.camera.photo.types.PhotoResolution
+import com.meta.wearable.dat.inputs.addInputs
+import com.meta.wearable.dat.inputs.removeInputs
+import com.meta.wearable.dat.inputs.types.CapturePressType
+import com.meta.wearable.dat.inputs.types.InputEvent
+import com.meta.wearable.dat.inputs.types.InputSource
+import com.meta.wearable.dat.inputs.types.InputsConfiguration
+import com.meta.wearable.dat.speech.Speech
+import com.meta.wearable.dat.speech.SpeechConfiguration
+import com.meta.wearable.dat.speech.addSpeech
+import com.meta.wearable.dat.speech.removeSpeech
+import kotlinx.coroutines.Job
 import com.meta.wearable.dat.camera.addCamera
 import com.meta.wearable.dat.camera.types.PhotoData
 import com.meta.wearable.dat.camera.types.StreamConfiguration
@@ -59,12 +73,15 @@ class GlassesActivity : AppCompatActivity() {
         col.addView(TextView(this).apply { textSize = 22f; text = L.t("משקפיים (בדיקה)", "Glasses (test)"); gravity = Gravity.START })
         col.addView(status)
         col.addView(button(L.t("1. חיבור למשקפיים", "1. Connect the glasses")) { connect() })
-        col.addView(button(L.t("2. התחלת וידאו", "2. Start video")) { start() })
-        col.addView(button(L.t("6. ⭐ שמור רגע (15 שניות לפני ואחרי)", "6. ⭐ Save the moment (15 s before and after)")) { saveMoment() })
-        col.addView(button(L.t("3. צילום תמונה", "3. Take a photo")) { photo() })
-        col.addView(button(L.t("עצירה", "Stop")) { stop() })
-        col.addView(button(L.t("5. שמירה ב-Moments", "5. Save to Moments")) { saveToMoments() })
-        col.addView(button(L.t("4. עדכון תוכנת המשקפיים", "4. Update the glasses software")) { updateGlasses() })
+        col.addView(button(L.t("2. ▶ הפעלת תפיסת רגעים", "2. ▶ Start catching moments")) { start() })
+        col.addView(button(L.t("⭐ שמור רגע (15 שניות לפני ואחרי)", "⭐ Save the moment (15 s before and after)")) { saveMoment() })
+        col.addView(button(L.t("📷 צילום תמונה חדה", "📷 Take a sharp photo")) { photo() })
+        col.addView(button(L.t("⏹ עצירה ושחרור המשקפיים", "⏹ Stop and free the glasses")) { stop() })
+        col.addView(button(L.t("🔌 ניתוק מלא מהמשקפיים", "🔌 Disconnect from the glasses completely")) { disconnect() })
+        col.addView(button(L.t("עדכון תוכנת המשקפיים", "Update the glasses software")) { updateGlasses() })
+        col.addView(TextView(this).apply { textSize = 14f; setPadding(0, 24, 0, 24); text = L.t(
+            "אפשר לשמור רגע גם בלי לגעת בטלפון:\n• לחיצה קצרה על כפתור הצילום במשקפיים\n• לומר \"שמור רגע\" או \"save moment\"\nבסיום תמיד ללחוץ ⏹ עצירה, כדי שהמשקפיים יהיו פנויים לייבוא ב-Meta AI.",
+            "You can save a moment without touching the phone:\n• a short press on the glasses' capture button\n• say \"save moment\"\nWhen done, always tap ⏹ Stop so the glasses are free for importing in Meta AI.") })
         col.addView(preview, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         setContentView(ScrollView(this).apply { addView(col) })
         try {
@@ -105,12 +122,10 @@ class GlassesActivity : AppCompatActivity() {
     }
 
     private fun start() {
-        lifecycleScope.launch {
+        releaseGlasses()
+        startJob = lifecycleScope.launch {
             var lastErr = ""
             try {
-                try { stream?.stop() } catch (_: Throwable) {}
-                try { session?.stop() } catch (_: Throwable) {}
-                stream = null; session = null; ready = false
                 if (withSound && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                     permit.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
                     say(L.t("אשרו גישה למיקרופון ולחצו שוב על 2.", "Allow the microphone and tap 2 again.")); return@launch
@@ -144,6 +159,7 @@ class GlassesActivity : AppCompatActivity() {
                 if (s.state.value != DeviceSessionState.STARTED) throw IllegalStateException("session ${s.state.value}")
                 val camera = s.addCamera(if (withSound) StreamConfiguration(audioCodec = com.meta.wearable.dat.camera.types.AudioCodec.PCM(com.meta.wearable.dat.camera.types.AudioSampleRate.RATE_48000, 1), videoQuality = VideoQuality.HIGH, frameRate = 30, compressVideo = true) else StreamConfiguration(videoQuality = VideoQuality.HIGH, frameRate = 30, compressVideo = true))
                     .getOrElse { throw IllegalStateException(it.message) }
+                cam0 = camera
                 val st = camera.stream
                 stream = st
                 st.start().getOrElse { throw IllegalStateException(it.message) }
@@ -165,33 +181,91 @@ class GlassesActivity : AppCompatActivity() {
                         val fps = if (sec > 0) frames / sec else 0
                         say(L.t("הוידאו פועל", "Video on") + " · ${sec / 60}:${"%02d".format(sec % 60)}\n$frames frames · $fps fps · ${bytes / 1_000_000} MB\n$size" +
                             (if (lastErr2.isNotEmpty()) "\nstream error: $lastErr2" else "") + "\nsession: ${s.state.value}" +
-                            "\n" + (if (withSound) L.t("עם קול", "with sound") else L.t("בלי קול", "no sound")) + " · ${if (buffer.hevc == true) "HEVC" else "AVC"} · key frames ${buffer.keyFrames} · every ${buffer.lastKeyGapUs / 1000} ms · audio ${buffer.audioChunks}" + (if (momentMsg.isNotEmpty()) "\n$momentMsg" else ""))
+                            "\n" + (if (withSound) L.t("עם קול", "with sound") else L.t("בלי קול", "no sound")) + " · ${if (buffer.hevc == true) "HEVC" else "AVC"} · key frames ${buffer.keyFrames} · every ${buffer.lastKeyGapUs / 1000} ms · audio ${buffer.audioChunks}" + (if (momentMsg.isNotEmpty()) "\n$momentMsg" else "") +
+                            (if (trigger.isNotEmpty()) "\n$trigger" else "") + (if (heard.isNotEmpty()) "\n" + L.t("שמעתי: ", "Heard: ") + heard.take(80) else ""))
                     }
                 }
-                say(L.t("הוידאו פועל. אפשר לצלם.", "Video is on. You can take a photo."))
+                // Sharp photos: the camera's full-resolution capture (not a frame from the stream).
+                try {
+                    val ph = camera.photo
+                    launch { try { ph.photoStream.collect { d -> onSharpPhoto(d.imageData) } } catch (_: Throwable) {} }
+                    launch { try { ph.errors.collect { e -> say("photo: $e") } } catch (_: Throwable) {} }
+                } catch (e: Throwable) { trigger = "photo setup: ${e.message}" }
+                // The glasses' capture button saves a moment.
+                try {
+                    val inp = s.addInputs(InputsConfiguration(setOf(InputSource.CAPTURE_BUTTON), false)).getOrElse { throw IllegalStateException(it.message) }
+                    launch { try { inp.events.collect { ev ->
+                        if (ev is InputEvent.Capture) {
+                            trigger = L.t("🔘 כפתור: ", "🔘 Button: ") + ev.pressType
+                            if (ev.pressType == CapturePressType.HOLD) photo() else saveMoment()
+                        }
+                    } } catch (_: Throwable) {} }
+                    launch { try { inp.errors.collect { e -> if (e != null) trigger = "button: $e" } } catch (_: Throwable) {} }
+                } catch (e: Throwable) { trigger = "button: ${e.message}" }
+                // Speech from the glasses: "save moment" / "שמור רגע" saves a moment.
+                try {
+                    val sp = s.addSpeech(SpeechConfiguration()).getOrElse { throw IllegalStateException(it.message) }
+                    speech = sp
+                    sp.start().getOrElse { throw IllegalStateException(it.message) }
+                    launch { try { sp.transcriptions.collect { t ->
+                        val text = t.text ?: return@collect
+                        if (text.isNotBlank()) heard = text
+                        if (isSaveCommand(text)) {
+                            val now = System.currentTimeMillis()
+                            if (now - lastVoice > 8000) { lastVoice = now; trigger = L.t("🗣 נשמע: ", "🗣 Heard: ") + text; saveMoment() }
+                        }
+                    } } catch (_: Throwable) {} }
+                    launch { try { sp.errors.collect { e -> if (e != null) heard = "speech: $e" } } catch (_: Throwable) {} }
+                } catch (e: Throwable) { heard = "speech: ${e.message}" }
+                say(L.t("פועל. אפשר לשמור רגע.", "Running. You can save a moment."))
             } catch (e: Throwable) { say("start: ${e.message}" + if (lastErr.isNotEmpty()) "\nerror: $lastErr" else "" + if (lastErr.contains("UPDATE_REQUIRED")) L.t("\nלחצו על 4 לעדכון.", "\nTap 4 to update.") else "") }
         }
     }
 
     private fun photo() {
-        val st = stream
-        if (st == null || !ready) { say(L.t("קודם התחילו וידאו.", "Start the video first.")); return }
-        lifecycleScope.launch {
+        val cam = cam0
+        if (cam == null || !ready) { say(L.t("קודם ללחוץ על 2.", "Tap 2 first.")); return }
+        try {
+            say(L.t("📷 מצלם באיכות מלאה...", "📷 Taking a full-quality photo..."))
+            cam.photo.capturePhoto(PhotoResolution.FULL, PhotoQuality.HIGH)
+        } catch (e: Throwable) { say("photo: ${e.message}") }
+    }
+
+    /** A full-resolution photo arrived: turn it upright and save it straight into the timeline. */
+    private fun onSharpPhoto(bytes: ByteArray) {
+        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             try {
-                val data = st.capturePhoto().getOrElse { throw IllegalStateException(it.message) }
-                val bmp = when (data) {
-                    is PhotoData.Bitmap -> data.bitmap
-                    is PhotoData.HEIC -> {
-                        val buf = data.data.duplicate(); val bytes = ByteArray(buf.remaining()); buf.get(bytes)
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                    }
-                    else -> null
+                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: throw IllegalStateException("not an image (${bytes.size} bytes)")
+                val orient = try { android.media.ExifInterface(java.io.ByteArrayInputStream(bytes)).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 0) } catch (_: Throwable) { 0 }
+                val deg = when (orient) {
+                    android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                    android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                    android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                    else -> if (bmp.width > bmp.height) 90f else 0f   // the glasses shoot portrait
                 }
-                if (bmp != null) { val m90 = android.graphics.Matrix().apply { postRotate(90f) }; val up = android.graphics.Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m90, true); lastBmp = up; preview.setImageBitmap(up); say(L.t("התמונה התקבלה מהמשקפיים: ${up.width}x${up.height}", "Got the photo from the glasses: ${up.width}x${up.height}")) }
-                else say(L.t("התקבלו נתונים אבל לא תמונה שאפשר להציג.", "Got data, but not a photo that can be shown."))
+                val up = if (deg == 0f) bmp else android.graphics.Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, android.graphics.Matrix().apply { postRotate(deg) }, true)
+                val out = java.io.ByteArrayOutputStream()
+                up.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, out)
+                NewMemory.photo(applicationContext, out.toByteArray())
+                val small = android.graphics.Bitmap.createScaledBitmap(up, 720, (720f * up.height / up.width).toInt(), true)
+                runOnUiThread { preview.setImageBitmap(small) }
+                momentMsg = L.t("✅ תמונה ${up.width}x${up.height} נשמרה בציר הזמן.", "✅ ${up.width}x${up.height} photo saved to the timeline.")
+                say(momentMsg)
             } catch (e: Throwable) { say("photo: ${e.message}") }
         }
     }
+
+    private fun isSaveCommand(t: String): Boolean {
+        val x = t.lowercase().replace(Regex("[^a-z\u0590-\u05ff ]"), " ").replace(Regex("\\s+"), " ")
+        return listOf("save moment", "save the moment", "save a moment", "save this moment", "שמור רגע", "תשמור רגע", "שמור את הרגע", "תשמור את הרגע").any { x.contains(it) }
+    }
+
+    private var cam0: Camera? = null
+    private var speech: Speech? = null
+    private var startJob: Job? = null
+    @Volatile private var trigger = ""
+    @Volatile private var heard = ""
+    @Volatile private var lastVoice = 0L
 
     private var lastBmp: android.graphics.Bitmap? = null
     private var buffer = GlassesBuffer()
@@ -226,19 +300,6 @@ class GlassesActivity : AppCompatActivity() {
             } finally { saving = false; say(momentMsg) }
         }
     }
-    private fun saveToMoments() {
-        val b = lastBmp ?: run { say(L.t("אין עדיין תמונה. קודם 3.", "No photo yet. Tap 3 first.")); return }
-        say(L.t("שומר...", "Saving..."))
-        Thread {
-            try {
-                val out = java.io.ByteArrayOutputStream()
-                b.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)
-                NewMemory.photo(applicationContext, out.toByteArray())
-                say(L.t("נשמר בציר הזמן של Moments (בעותק הבדיקה).", "Saved to the Moments timeline (in the test copy)."))
-            } catch (e: Throwable) { say("save: ${e.message}") }
-        }.start()
-    }
-
     private fun updateGlasses() {
         try {
             val a = Wearables.openDATGlassesAppUpdate(this)
@@ -248,12 +309,34 @@ class GlassesActivity : AppCompatActivity() {
         } catch (e: Throwable) { say("update: ${e.message}") }
     }
 
-    private fun stop() {
+    /** Closes everything this screen opened on the glasses, so Meta AI can use them again (import, calls). */
+    private fun releaseGlasses() {
+        val s0 = session
+        try { speech?.stop() } catch (_: Throwable) {}
+        try { s0?.removeSpeech() } catch (_: Throwable) {}
+        try { s0?.removeInputs() } catch (_: Throwable) {}
         try { stream?.stop() } catch (_: Throwable) {}
-        try { session?.stop() } catch (_: Throwable) {}
-        stream = null; session = null; ready = false
-        say(L.t("נעצר.", "Stopped."))
+        try { cam0?.stop() } catch (_: Throwable) {}
+        try { s0?.stop() } catch (_: Throwable) {}
+        try { startJob?.cancel() } catch (_: Throwable) {}
+        speech = null; cam0 = null; stream = null; session = null; startJob = null; ready = false
+        trigger = ""; heard = ""
+        runOnUiThread { window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
 
-    override fun onDestroy() { stop(); super.onDestroy() }
+    private fun stop() {
+        releaseGlasses()
+        say(L.t("⏹ נעצר. המשקפיים פנויים (אפשר לייבא ב-Meta AI).", "⏹ Stopped. The glasses are free (you can import in Meta AI)."))
+    }
+
+    /** Stop, and remove this app's link to the glasses in Meta AI. Connect again with 1. */
+    private fun disconnect() {
+        releaseGlasses()
+        try {
+            Wearables.startUnregistration(this)
+            say(L.t("🔌 נשלחה בקשת ניתוק ל-Meta AI. אשרו שם. לחיבור מחדש: 1.", "🔌 Disconnect request sent to Meta AI. Approve there. To connect again: 1."))
+        } catch (e: Throwable) { say("disconnect: ${e.message}") }
+    }
+
+    override fun onDestroy() { releaseGlasses(); super.onDestroy() }
 }
