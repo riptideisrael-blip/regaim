@@ -18,9 +18,4 @@ jobs:
             get "https://repo1.maven.org/maven2/com/meta/wearable/$a/$v/$a-$v.aar" $a.aar && mkdir $a && (cd $a && unzip -oq ../$a.aar)
           done
           CP=$(ls */classes.jar | tr '\n' ':')
-          for a in mwdat-inputs mwdat-speech; do
-            [ -f $a/classes.jar ] || continue
-            for c in $(unzip -l $a/classes.jar | awk '{print $4}' | grep -E '\.class$' | grep -v internal | grep -v '\$[0-9]' | sed 's/\.class$//; s#/#.#g'); do echo "--- $c"; javap -public -cp $CP "$c" 2>&1 | grep -v 'access\$\|\$default' | head -25; done
-          done
-          for c in $(unzip -l mwdat-camera/classes.jar | awk '{print $4}' | grep -iE 'capture|PhotoData|StreamConfiguration|VideoQuality|Resolution' | grep -E '\.class$' | grep -v internal | grep -v '\$[0-9]' | sed 's/\.class$//; s#/#.#g'); do echo "--- $c"; javap -public -cp $CP "$c" 2>&1 | grep -v 'access\$\|\$default' | head -25; done
-          for c in $(unzip -l mwdat-core/classes.jar | awk '{print $4}' | grep -E 'voiceinvocations/types' | grep -E '\.class$' | grep -v '\$[0-9]' | sed 's/\.class$//; s#/#.#g'); do echo "--- $c"; javap -public -cp $CP "$c" 2>&1 | grep -v 'access\$\|\$default' | head -20; done
+          for c in $(unzip -l mwdat-camera/classes.jar | awk '{print $4}' | grep -E '\.class$' | grep -v internal | grep -v '\$[0-9]' | grep -vi proto | grep -E 'dat/camera' | sed 's/\.class$//; s#/#.#g'); do echo "--- $c"; javap -public -cp $CP "$c" 2>&1 | grep -v 'access\$\|\$default\|component[0-9]\|hashCode\|equals\|toString()' | head -30; done
