@@ -62,6 +62,10 @@ class GlassesService : Service() {
         @Volatile var running = false; private set
         @Volatile var status = ""; private set
         @Volatile var preview: Bitmap? = null; private set
+        /** Plain words for the screen: what's happening now, and the last thing that happened. */
+        @Volatile var headline = ""; private set
+        @Volatile var lastEvent = ""; private set
+        @Volatile var momentsSaved = 0; private set
 
         fun start(ctx: Context, sound: Boolean) =
             androidx.core.content.ContextCompat.startForegroundService(ctx, Intent(ctx, GlassesService::class.java).setAction(ACT_START).putExtra(EXTRA_SOUND, sound))
@@ -97,6 +101,7 @@ class GlassesService : Service() {
         }
         if (running) return START_NOT_STICKY
         withSound = intent?.getBooleanExtra(EXTRA_SOUND, true) ?: true
+        headline = L.t("מתחבר למשקפיים...", "Connecting to the glasses..."); lastEvent = ""; moments = 0; momentsSaved = 0; preview = null
         try {
             var type = 0
             if (Build.VERSION.SDK_INT >= 29) {
@@ -192,6 +197,9 @@ class GlassesService : Service() {
                 } } catch (_: Throwable) {} }
             } catch (e: Throwable) { heard = "speech: ${e.message}" }
             while (running) {
+                momentsSaved = moments
+                lastEvent = info
+                headline = if (frames > 0) L.t("🟢 מוכן לתפוס רגעים", "🟢 Ready to catch moments") else L.t("מתחבר למשקפיים...", "Connecting to the glasses...")
                 val sec = (System.currentTimeMillis() - t0) / 1000
                 status = L.t("🟢 פועל ברקע", "🟢 Running in the background") + " · ${sec / 60}:${"%02d".format(sec % 60)} · " +
                     L.t("רגעים: ", "moments: ") + moments + "\n" + (if (frames > 0) "${buffer.width}x${buffer.height}" else L.t("ממתין לווידאו...", "waiting for video...")) +
@@ -201,9 +209,18 @@ class GlassesService : Service() {
                 delay(1000)
             }
         } catch (e: Throwable) {
+            headline = L.t("⚠️ לא הצלחתי להתחבר למשקפיים", "⚠️ Couldn't connect to the glasses")
+            lastEvent = friendly(e.message + " " + lastErr)
             status = "start: ${e.message}" + (if (lastErr.isNotEmpty() && e.message?.contains(lastErr) != true) "\nerror: $lastErr" else "")
             stopSelf()
         }
+    }
+
+    private fun friendly(err: String): String = when {
+        err.contains("already exists", true) -> L.t("חיבור ישן נשאר פתוח. סגרו את האפליקציה לגמרי ונסו שוב.", "An old connection is still open. Close the app completely and try again.")
+        err.contains("UPDATE_REQUIRED") -> L.t("המשקפיים צריכים רגע להתעדכן. כבו והדליקו אותם ונסו שוב בעוד כמה דקות.", "The glasses need a moment to update. Turn them off and on and try again in a few minutes.")
+        err.contains("NO_ELIGIBLE", true) || err.contains("No eligible", true) -> L.t("המשקפיים לא מחוברים. ודאו שהם פתוחים ומחוברים ב-Meta AI.", "The glasses aren't connected. Make sure they're open and connected in Meta AI.")
+        else -> err.trim()
     }
 
     private fun isSaveCommand(t: String): Boolean {
@@ -285,6 +302,7 @@ class GlassesService : Service() {
         release()
         scope.cancel()
         try { wake?.release() } catch (_: Throwable) {}
+        if (wasRunning && !status.startsWith("start:")) { headline = L.t("⚪ כבוי", "⚪ Off"); lastEvent = if (status.startsWith(L.t("נעצר", "Stopped")) || status.contains(L.t("התנתקו", "disconnected"))) status else L.t("המשקפיים פנויים, אפשר לייבא ב-Meta AI.", "The glasses are free; you can import in Meta AI.") }
         if (wasRunning && !status.startsWith("start:") && !status.startsWith(L.t("נעצר", "Stopped")) && !status.contains(L.t("התנתקו", "disconnected")))
             status = L.t("⏹ נעצר. המשקפיים פנויים (אפשר לייבא ב-Meta AI).", "⏹ Stopped. The glasses are free (you can import in Meta AI).")
         super.onDestroy()

@@ -4,10 +4,12 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.ImageView
@@ -17,188 +19,156 @@ import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
-import com.meta.wearable.dat.camera.Camera
-import com.meta.wearable.dat.camera.Stream
-import com.meta.wearable.dat.camera.photo.types.PhotoQuality
-import com.meta.wearable.dat.camera.photo.types.PhotoResolution
-import com.meta.wearable.dat.inputs.addInputs
-import com.meta.wearable.dat.inputs.removeInputs
-import com.meta.wearable.dat.inputs.types.CapturePressType
-import com.meta.wearable.dat.inputs.types.InputEvent
-import com.meta.wearable.dat.inputs.types.InputSource
-import com.meta.wearable.dat.inputs.types.InputsConfiguration
-import com.meta.wearable.dat.speech.Speech
-import com.meta.wearable.dat.speech.SpeechConfiguration
-import com.meta.wearable.dat.speech.addSpeech
-import com.meta.wearable.dat.speech.removeSpeech
-import kotlinx.coroutines.Job
-import com.meta.wearable.dat.camera.addCamera
-import com.meta.wearable.dat.camera.types.PhotoData
-import com.meta.wearable.dat.camera.types.StreamConfiguration
-import com.meta.wearable.dat.camera.types.VideoQuality
 import com.meta.wearable.dat.core.Wearables
-import com.meta.wearable.dat.core.selectors.AutoDeviceSelector
-import com.meta.wearable.dat.core.session.DeviceSession
-import com.meta.wearable.dat.core.session.DeviceSessionState
 import com.meta.wearable.dat.core.types.Permission
 import com.meta.wearable.dat.core.types.PermissionStatus
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * A test screen for the Meta glasses (Developer Mode): connect, open a stream, take a photo from the glasses.
- * Nothing here is saved or uploaded; it only shows that the glasses talk to the app.
+ * The glasses screen: one big switch for "catching moments". While it's on, a moment (15 s before and after) is
+ * saved by saying "save moment", by a short press on the glasses' capture button, or from the notification; holding
+ * the capture button takes a sharp photo. It keeps working in the background until it's switched off.
  */
 class GlassesActivity : AppCompatActivity() {
     companion object {
         fun open(ctx: Context) = ctx.startActivity(Intent(ctx, GlassesActivity::class.java))
     }
 
-    private lateinit var status: TextView
+    private lateinit var headline: TextView
+    private lateinit var event: TextView
+    private lateinit var count: TextView
+    private lateinit var toggle: Button
+    private lateinit var saveNow: Button
     private lateinit var preview: ImageView
+    private lateinit var details: TextView
+    private var note = ""
+    private var permWait: CompletableDeferred<PermissionStatus>? = null
+    private val permit = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { onToggle() }
+    private val metaPermit = registerForActivityResult(Wearables.RequestPermissionContract()) { r -> permWait?.complete(r.getOrDefault(PermissionStatus.Denied)) }
 
-    private val permit = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { say(L.t("ההרשאה עודכנה. לחצו שוב.", "Permission updated. Tap again.")) }
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun pill(color: Int) = GradientDrawable().apply { cornerRadius = dp(32).toFloat(); setColor(color) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(48, 96, 48, 48) }
-        status = TextView(this).apply { textSize = 16f; text = L.t("מוכן. לחצו על חיבור.", "Ready. Tap Connect.") }
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(24), dp(40), dp(24), dp(24)) }
+        col.addView(TextView(this).apply { textSize = 26f; text = L.t("🕶 רגעים מהמשקפיים", "🕶 Moments from the glasses"); gravity = Gravity.CENTER })
+        headline = TextView(this).apply { textSize = 20f; gravity = Gravity.CENTER; setPadding(0, dp(24), 0, dp(4)) }
+        count = TextView(this).apply { textSize = 16f; gravity = Gravity.CENTER }
+        col.addView(headline); col.addView(count)
+        toggle = Button(this).apply {
+            textSize = 22f; setTextColor(Color.WHITE); isAllCaps = false
+            setOnClickListener { onToggle() }
+        }
+        col.addView(toggle, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(88)).apply { topMargin = dp(24) })
+        saveNow = Button(this).apply {
+            textSize = 18f; isAllCaps = false; text = L.t("⭐ שמור רגע עכשיו", "⭐ Save a moment now")
+            background = pill(Color.parseColor("#FFF3C4")); setOnClickListener { GlassesService.moment(this@GlassesActivity) }
+        }
+        col.addView(saveNow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(64)).apply { topMargin = dp(12) })
+        event = TextView(this).apply { textSize = 16f; gravity = Gravity.CENTER; setPadding(0, dp(16), 0, dp(8)) }
+        col.addView(event)
+        col.addView(TextView(this).apply {
+            textSize = 15f; setPadding(dp(8), dp(16), dp(8), dp(16)); setLineSpacing(0f, 1.25f)
+            text = L.t(
+                "כשזה פועל, אפשר לשמור רגע (15 שניות לפני ו-15 אחרי) בלי לגעת בטלפון:\n🗣 לומר \"שמור רגע\" או \"save moment\"\n🔘 לחיצה קצרה על כפתור הצילום במשקפיים\n📷 לחיצה ארוכה עליו מצלמת תמונה חדה\n\nזה ממשיך לעבוד גם כשיוצאים מהאפליקציה. לסיום לוחצים על הכפתור הגדול או על \"עצירה\" בהתראה.",
+                "While it's on, save a moment (15 s before and after) without touching the phone:\n🗣 say \"save moment\"\n🔘 a short press on the glasses' capture button\n📷 holding it takes a sharp photo\n\nIt keeps working after you leave the app. To finish, tap the big button or \"Stop\" in the notification.")
+        })
         preview = ImageView(this).apply { adjustViewBounds = true }
-        fun button(text: String, onClick: () -> Unit) = Button(this).apply {
-            this.text = text; minimumHeight = 144; setOnClickListener { onClick() }
-        }
-        col.addView(TextView(this).apply { textSize = 22f; text = L.t("משקפיים (בדיקה)", "Glasses (test)"); gravity = Gravity.START })
-        col.addView(status)
-        col.addView(button(L.t("1. חיבור למשקפיים", "1. Connect the glasses")) { connect() })
-        col.addView(button(L.t("2. ▶ הפעלת תפיסת רגעים", "2. ▶ Start catching moments")) { start() })
-        col.addView(button(L.t("⭐ שמור רגע (15 שניות לפני ואחרי)", "⭐ Save the moment (15 s before and after)")) { saveMoment() })
-        col.addView(button(L.t("📷 צילום תמונה חדה", "📷 Take a sharp photo")) { photo() })
-        col.addView(button(L.t("⏹ עצירה ושחרור המשקפיים", "⏹ Stop and free the glasses")) { stop() })
-        col.addView(button(L.t("🔌 ניתוק מלא מהמשקפיים", "🔌 Disconnect from the glasses completely")) { disconnect() })
-        col.addView(button(L.t("עדכון תוכנת המשקפיים", "Update the glasses software")) { updateGlasses() })
-        col.addView(TextView(this).apply { textSize = 14f; setPadding(0, 24, 0, 24); text = L.t(
-            "אפשר לשמור רגע גם בלי לגעת בטלפון:\n• לחיצה קצרה על כפתור הצילום במשקפיים\n• לומר \"שמור רגע\" או \"save moment\"\nבסיום תמיד ללחוץ ⏹ עצירה, כדי שהמשקפיים יהיו פנויים לייבוא ב-Meta AI.",
-            "You can save a moment without touching the phone:\n• a short press on the glasses' capture button\n• say \"save moment\"\nWhen done, always tap ⏹ Stop so the glasses are free for importing in Meta AI.") })
         col.addView(preview, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        // Rarely needed: kept small at the bottom.
+        val more = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        details = TextView(this).apply { textSize = 12f; setTextColor(Color.GRAY); setPadding(0, dp(8), 0, dp(8)) }
+        more.addView(details)
+        more.addView(link(L.t("🔌 ניתוק המשקפיים מהאפליקציה", "🔌 Disconnect the glasses from the app")) { disconnect() })
+        more.addView(link(L.t("עדכון תוכנת המשקפיים", "Update the glasses software")) { updateGlasses() })
+        col.addView(link(L.t("עוד אפשרויות ▾", "More options ▾")) { more.visibility = if (more.visibility == View.GONE) View.VISIBLE else View.GONE }.apply { setPadding(0, dp(24), 0, 0) })
+        col.addView(more)
         setContentView(ScrollView(this).apply { addView(col) })
-        try {
-            val r = Wearables.initialize(applicationContext)
-            r.errorOrNull()?.let { if (!it.toString().contains("ALREADY_INITIALIZED")) say("init: $it") }
-            lifecycleScope.launch {
-                try { Wearables.registrationErrorStream.collect { say("register error: $it") } } catch (_: Throwable) {}
-            }
-            lifecycleScope.launch {
-                try { Wearables.registrationState.collect { diag = "state=$it" } } catch (_: Throwable) {}
-            }
-        } catch (e: Throwable) { say("init: ${e.message}") }
+        try { Wearables.initialize(applicationContext) } catch (_: Throwable) {}
+        render()
     }
 
-    private var diag = ""
-    private var permWait: CompletableDeferred<PermissionStatus>? = null
-    private val camPermit = registerForActivityResult(Wearables.RequestPermissionContract()) { r ->
-        permWait?.complete(r.getOrDefault(PermissionStatus.Denied))
+    private fun link(text: String, onClick: () -> Unit) = TextView(this).apply {
+        this.text = text; textSize = 15f; setTextColor(Color.parseColor("#3B6FD8")); gravity = Gravity.CENTER
+        setPadding(0, dp(12), 0, dp(12)); setOnClickListener { onClick() }
     }
 
-    private fun metaAppInstalled(): String {
-        val pkgs = listOf("com.facebook.stella", "com.oculus.twilight", "com.meta.ai")
-        val found = pkgs.filter { try { packageManager.getPackageInfo(it, 0); true } catch (_: Throwable) { false } }
-        return if (found.isEmpty()) "Meta app: not visible" else "Meta app: ${found.joinToString()}"
-    }
-
-    private fun say(t: String) { runOnUiThread { status.text = t } }
-
-    private fun connect() {
-        if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
-            permit.launch(arrayOf(Manifest.permission.BLUETOOTH_CONNECT)); return
+    private fun render() {
+        val on = GlassesService.running
+        toggle.text = if (on) L.t("⏹ כיבוי מצב רגעים", "⏹ Turn off moment mode") else L.t("▶ הפעלת מצב רגעים", "▶ Turn on moment mode")
+        toggle.background = pill(Color.parseColor(if (on) "#D9534F" else "#2E9E5B"))
+        saveNow.visibility = if (on) View.VISIBLE else View.GONE
+        headline.text = when {
+            note.isNotEmpty() && !on -> note
+            GlassesService.headline.isNotEmpty() -> GlassesService.headline
+            else -> L.t("⚪ כבוי", "⚪ Off")
         }
-        try {
-            Wearables.startRegistration(this)
-            say(L.t("נשלחה בקשה לאפליקציית Meta. אשרו שם וחזרו.", "Request sent to the Meta app. Approve there and come back.") +
-                "\n" + metaAppInstalled() + "\ndevMode=${Wearables.isDevMode} $diag devices=${Wearables.devices.value.size}")
-        } catch (e: Throwable) { say("connect: ${e.message}") }
+        val n = GlassesService.momentsSaved
+        count.text = if (on && n > 0) L.t("נשמרו $n רגעים", "$n moments saved") else ""
+        event.text = GlassesService.lastEvent
+        details.text = GlassesService.status
+        GlassesService.preview?.let { if (preview.tag !== it) { preview.tag = it; preview.setImageBitmap(it) } }
     }
 
-    private fun start() {
-        if (GlassesService.running) { say(L.t("כבר פועל ברקע.", "Already running in the background.")); return }
+    private fun onToggle() {
+        if (GlassesService.running) { GlassesService.stop(this); note = ""; return }
         lifecycleScope.launch {
             try {
+                if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+                    permit.launch(arrayOf(Manifest.permission.BLUETOOTH_CONNECT)); return@launch
+                }
                 if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                     permit.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS)); return@launch
                 }
-                if (withSound && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                    permit.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
-                    say(L.t("אשרו גישה למיקרופון ולחצו שוב על 2.", "Allow the microphone and tap 2 again.")); return@launch
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    permit.launch(arrayOf(Manifest.permission.RECORD_AUDIO)); return@launch
                 }
-                var cam = Wearables.checkPermissionStatus(Permission.CAMERA).getOrNull()
-                if (cam != PermissionStatus.Granted) {
-                    say(L.t("מבקש הרשאת מצלמה מ-Meta. אשרו שם וחזרו.", "Asking Meta for camera permission. Approve there and come back."))
-                    val d = CompletableDeferred<PermissionStatus>(); permWait = d
-                    camPermit.launch(Permission.CAMERA)
-                    cam = d.await()
+                // First time (or after disconnecting): link the app to the glasses in Meta AI.
+                if (Wearables.registrationState.value.toString().uppercase() != "REGISTERED") {
+                    note = L.t("אשרו את החיבור באפליקציית Meta AI וחזרו ללחוץ שוב.", "Approve the connection in the Meta AI app, then tap again.")
+                    Wearables.startRegistration(this@GlassesActivity); render(); return@launch
                 }
-                if (cam != PermissionStatus.Granted) { say("camera permission: $cam"); return@launch }
-                var mic = Wearables.checkPermissionStatus(Permission.MICROPHONE).getOrNull()
-                if (mic != PermissionStatus.Granted) {
-                    say(L.t("מבקש הרשאת מיקרופון מ-Meta. אשרו שם וחזרו.", "Asking Meta for microphone permission. Approve there and come back."))
-                    val d2 = CompletableDeferred<PermissionStatus>(); permWait = d2
-                    camPermit.launch(Permission.MICROPHONE)
-                    mic = d2.await()
-                }
+                val cam = ask(Permission.CAMERA)
+                if (cam != PermissionStatus.Granted) { note = L.t("צריך לאשר גישה למצלמה של המשקפיים ב-Meta AI.", "Allow the glasses' camera in Meta AI."); render(); return@launch }
+                val mic = ask(Permission.MICROPHONE)
+                note = ""
                 GlassesService.start(applicationContext, mic == PermissionStatus.Granted)
-                say(L.t("מתחיל...", "Starting..."))
-            } catch (e: Throwable) { say("start: ${e.message}") }
+            } catch (e: Throwable) { note = "⚠️ ${e.message}"; render() }
         }
     }
 
-    private fun photo() {
-        if (!GlassesService.running) { say(L.t("קודם ללחוץ על 2.", "Tap 2 first.")); return }
-        GlassesService.photo(this)
+    private suspend fun ask(p: Permission): PermissionStatus {
+        val now = Wearables.checkPermissionStatus(p).getOrNull()
+        if (now == PermissionStatus.Granted) return now
+        val d = CompletableDeferred<PermissionStatus>(); permWait = d
+        metaPermit.launch(p)
+        return d.await()
     }
 
-    private fun saveMoment() {
-        if (!GlassesService.running) { say(L.t("קודם ללחוץ על 2.", "Tap 2 first.")); return }
-        GlassesService.moment(this)
-    }
-
-    private var withSound = true
-
-    private fun updateGlasses() {
-        try {
-            val a = Wearables.openDATGlassesAppUpdate(this)
-            val f = if (a.isSuccess) null else Wearables.openFirmwareUpdate(this)
-            say(if (a.isSuccess) L.t("נפתח מסך העדכון ב-Meta. עדכנו וחזרו.", "Opened the update screen in Meta. Update and come back.")
-                else "update: ${a.exceptionOrNull()?.message} / firmware: ${if (f?.isSuccess == true) "opened" else f?.exceptionOrNull()?.message}")
-        } catch (e: Throwable) { say("update: ${e.message}") }
-    }
-
-    private fun stop() {
-        GlassesService.stop(this)
-        say(L.t("⏹ עוצר...", "⏹ Stopping..."))
-    }
-
-    /** Stop, and remove this app's link to the glasses in Meta AI. Connect again with 1. */
     private fun disconnect() {
         GlassesService.stop(this)
         try {
             Wearables.startUnregistration(this)
-            say(L.t("🔌 נשלחה בקשת ניתוק ל-Meta AI. אשרו שם. לחיבור מחדש: 1.", "🔌 Disconnect request sent to Meta AI. Approve there. To connect again: 1."))
-        } catch (e: Throwable) { say("disconnect: ${e.message}") }
+            note = L.t("🔌 אשרו את הניתוק ב-Meta AI. לחיבור מחדש פשוט מפעילים שוב.", "🔌 Approve the disconnect in Meta AI. To reconnect, just turn it on again.")
+        } catch (e: Throwable) { note = "disconnect: ${e.message}" }
+        render()
     }
 
-    private var lastShown: android.graphics.Bitmap? = null
-    private var ticker: kotlinx.coroutines.Job? = null
+    private fun updateGlasses() {
+        try {
+            val a = Wearables.openDATGlassesAppUpdate(this)
+            if (!a.isSuccess) Wearables.openFirmwareUpdate(this)
+        } catch (_: Throwable) {}
+    }
 
+    private var ticker: Job? = null
     override fun onResume() {
         super.onResume()
-        ticker = lifecycleScope.launch {
-            while (true) {
-                val st = GlassesService.status
-                if (st.isNotEmpty()) status.text = st
-                GlassesService.preview?.let { if (it !== lastShown) { lastShown = it; preview.setImageBitmap(it) } }
-                kotlinx.coroutines.delay(1000)
-            }
-        }
+        ticker = lifecycleScope.launch { while (true) { render(); delay(1000) } }
     }
-
     override fun onPause() { ticker?.cancel(); super.onPause() }
 }
