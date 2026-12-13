@@ -57,6 +57,16 @@ class GlassesActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(24), dp(40), dp(24), dp(24)) }
         col.addView(TextView(this).apply { textSize = 26f; text = L.t("🕶 רגעים מהמשקפיים", "🕶 Moments from the glasses"); gravity = Gravity.CENTER })
+        modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, dp(16), 0, 0) }
+        listOf(false to L.t("🎥 וידאו", "🎥 Video"), true to L.t("🎙 קול בלבד", "🎙 Sound only")).forEach { (audioOnly, t) ->
+            modeRow.addView(TextView(this).apply {
+                text = t; textSize = 16f; setPadding(dp(18), dp(10), dp(18), dp(10)); tag = audioOnly
+                setOnClickListener { if (!GlassesService.running) { audioPref = audioOnly; drawMode() } }
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) })
+        }
+        col.addView(modeRow)
+        modeHint = TextView(this).apply { textSize = 13f; setTextColor(Color.GRAY); gravity = Gravity.CENTER; setPadding(0, dp(6), 0, 0) }
+        col.addView(modeHint)
         headline = TextView(this).apply { textSize = 20f; gravity = Gravity.CENTER; setPadding(0, dp(24), 0, dp(4)) }
         count = TextView(this).apply { textSize = 16f; gravity = Gravity.CENTER }
         col.addView(headline); col.addView(count)
@@ -112,6 +122,25 @@ class GlassesActivity : AppCompatActivity() {
         render()
     }
 
+    private lateinit var modeRow: LinearLayout
+    private lateinit var modeHint: TextView
+    private var audioPref: Boolean
+        get() = getSharedPreferences("glasses", MODE_PRIVATE).getBoolean("audio_only", false)
+        set(v) { getSharedPreferences("glasses", MODE_PRIVATE).edit().putBoolean("audio_only", v).apply() }
+
+    private fun drawMode() {
+        val cur = if (GlassesService.running) GlassesService.audioMode else audioPref
+        for (i in 0 until modeRow.childCount) {
+            val v = modeRow.getChildAt(i) as TextView
+            val on = v.tag == cur
+            v.background = pill(Color.parseColor(if (on) "#3B2F6B" else "#ECEFF3")).apply { cornerRadius = dp(20).toFloat() }
+            v.setTextColor(if (on) Color.WHITE else Color.DKGRAY)
+            v.alpha = if (GlassesService.running && !on) 0.4f else 1f
+        }
+        modeHint.text = if (cur) L.t("רק קול, דרך המשקפיים כמיקרופון. המצלמה כבויה, והסוללה מחזיקה הרבה יותר.", "Sound only, with the glasses as a microphone. The camera stays off and the battery lasts much longer.")
+            else L.t("וידאו עם קול מהמצלמה של המשקפיים (נורית הצילום דולקת).", "Video with sound from the glasses' camera (the capture light is on).")
+    }
+
     private lateinit var gallery: LinearLayout
     private var filter = 0
     private var newestFirst = true
@@ -157,6 +186,7 @@ class GlassesActivity : AppCompatActivity() {
                 })
                 return@launch
             }
+            val audioSet = GlassesService.audioIds(applicationContext)
             val size = (resources.displayMetrics.widthPixels - dp(48) - dp(12)) / 3
             list.chunked(3).forEach { rowItems ->
                 val row = LinearLayout(this@GlassesActivity).apply { orientation = LinearLayout.HORIZONTAL }
@@ -166,7 +196,7 @@ class GlassesActivity : AppCompatActivity() {
                         scaleType = ImageView.ScaleType.CENTER_CROP; setBackgroundColor(Color.parseColor("#DDE2E8"))
                         thumbs[m.id]?.let { setImageBitmap(it) }
                     }, android.widget.FrameLayout.LayoutParams(size, size))
-                    val badge = (if (m.mediaType == "video") "▶ ${m.durationMs / 1000}″" else "📷") + (if (m.favorite) " ⭐" else "")
+                    val badge = (if (m.id in audioSet) "🎙 ${m.durationMs / 1000}″" else if (m.mediaType == "video") "▶ ${m.durationMs / 1000}″" else "📷") + (if (m.favorite) " ⭐" else "")
                     cell.addView(TextView(this@GlassesActivity).apply {
                         text = badge; textSize = 12f; setTextColor(Color.WHITE); setShadowLayer(4f, 0f, 0f, Color.BLACK); setPadding(dp(6), dp(4), dp(6), dp(4))
                     }, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START))
@@ -198,6 +228,7 @@ class GlassesActivity : AppCompatActivity() {
 
     private fun render() {
         val on = GlassesService.running
+        drawMode()
         toggle.text = if (on) L.t("⏹ כיבוי מצב רגעים", "⏹ Turn off moment mode") else L.t("▶ הפעלת מצב רגעים", "▶ Turn on moment mode")
         toggle.background = pill(Color.parseColor(if (on) "#D9534F" else "#2E9E5B"))
         saveNow.visibility = if (on) View.VISIBLE else View.GONE
@@ -226,6 +257,7 @@ class GlassesActivity : AppCompatActivity() {
                 if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                     permit.launch(arrayOf(Manifest.permission.RECORD_AUDIO)); return@launch
                 }
+                if (audioPref) { note = ""; GlassesService.start(applicationContext, true, audioOnly = true); return@launch }
                 // First time (or after disconnecting): link the app to the glasses in Meta AI.
                 if (Wearables.registrationState.value.toString().uppercase() != "REGISTERED") {
                     note = L.t("אשרו את החיבור באפליקציית Meta AI וחזרו ללחוץ שוב.", "Approve the connection in the Meta AI app, then tap again.")

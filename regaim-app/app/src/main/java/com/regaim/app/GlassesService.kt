@@ -58,6 +58,7 @@ class GlassesService : Service() {
         private const val ACT_PHOTO = "photo"
         private const val ACT_STOP = "stop"
         private const val EXTRA_SOUND = "sound"
+        private const val EXTRA_AUDIO = "audio_only"
 
         @Volatile var running = false; private set
         @Volatile var status = ""; private set
@@ -67,8 +68,16 @@ class GlassesService : Service() {
         @Volatile var lastEvent = ""; private set
         @Volatile var momentsSaved = 0; private set
 
-        fun start(ctx: Context, sound: Boolean) =
-            androidx.core.content.ContextCompat.startForegroundService(ctx, Intent(ctx, GlassesService::class.java).setAction(ACT_START).putExtra(EXTRA_SOUND, sound))
+        fun start(ctx: Context, sound: Boolean, audioOnly: Boolean = false) =
+            androidx.core.content.ContextCompat.startForegroundService(ctx, Intent(ctx, GlassesService::class.java).setAction(ACT_START).putExtra(EXTRA_SOUND, sound).putExtra(EXTRA_AUDIO, audioOnly))
+        @Volatile var audioMode = false; private set
+        /** Moments saved as sound only (to mark them 🎙). */
+        fun audioIds(ctx: Context): Set<String> =
+            (ctx.getSharedPreferences("glasses", Context.MODE_PRIVATE).getString("audio_ids", "") ?: "").split(',').filter { it.isNotBlank() }.toSet()
+        private fun rememberAudio(ctx: Context, id: String) {
+            val p = ctx.getSharedPreferences("glasses", Context.MODE_PRIVATE)
+            p.edit().putString("audio_ids", (listOf(id) + audioIds(ctx)).take(500).joinToString(",")).apply()
+        }
         fun moment(ctx: Context) { if (running) ctx.startService(Intent(ctx, GlassesService::class.java).setAction(ACT_MOMENT)) }
         fun photo(ctx: Context) { if (running) ctx.startService(Intent(ctx, GlassesService::class.java).setAction(ACT_PHOTO)) }
         /** The moments saved from the glasses, newest first (ids in the timeline). */
@@ -108,19 +117,20 @@ class GlassesService : Service() {
         }
         if (running) return START_NOT_STICKY
         withSound = intent?.getBooleanExtra(EXTRA_SOUND, true) ?: true
+        audioMode = intent?.getBooleanExtra(EXTRA_AUDIO, false) ?: false
         headline = L.t("מתחבר למשקפיים...", "Connecting to the glasses..."); lastEvent = ""; moments = 0; momentsSaved = 0; preview = null
         try {
             var type = 0
             if (Build.VERSION.SDK_INT >= 29) {
                 type = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-                if (withSound && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+                if ((withSound || audioMode) && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
                     type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             }
             ServiceCompat.startForeground(this, ID, notification(), type)
         } catch (e: Exception) { status = "service: ${e.message}"; stopSelf(); return START_NOT_STICKY }
         running = true
         wake = (getSystemService(POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "moments:glasses").apply { setReferenceCounted(false); acquire(3 * 60 * 60 * 1000L) }
-        begin()
+        if (audioMode) beginAudio() else begin()
         return START_NOT_STICKY
     }
 
@@ -131,7 +141,7 @@ class GlassesService : Service() {
         val open = PendingIntent.getActivity(this, 0, Intent(this, GlassesActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.presence_video_online)
-            .setContentTitle(L.t("🕶 המשקפיים מוכנים לתפוס רגע", "🕶 The glasses are ready to catch a moment"))
+            .setContentTitle(if (audioMode) L.t("🎙 מצב רגעים קוליים פועל", "🎙 Voice-moment mode is on") else L.t("🕶 המשקפיים מוכנים לתפוס רגע", "🕶 The glasses are ready to catch a moment"))
             .setContentText(if (moments > 0) L.t("נשמרו $moments רגעים", "$moments moments saved") else L.t("כפתור הצילום במשקפיים או \"save moment\"", "The glasses' capture button or \"save moment\""))
             .setContentIntent(open)
             .addAction(0, L.t("⭐ שמור רגע", "⭐ Save moment"), pi(ACT_MOMENT, 1))
@@ -230,6 +240,65 @@ class GlassesService : Service() {
         else -> err.trim()
     }
 
+    private var audio: GlassesAudio? = null
+
+    /** Sound only: the glasses as a Bluetooth microphone; the camera stays off. */
+    private fun beginAudio() = scope.launch {
+        try {
+            val a = GlassesAudio(applicationContext)
+            withContext(Dispatchers.IO) { a.start() }
+            audio = a
+            ready = true
+            t0 = System.currentTimeMillis()
+            // The glasses' capture button, if the glasses let the app hear it (no camera is opened).
+            try {
+                val s = Wearables.createSession(AutoDeviceSelector()).getOrElse { throw IllegalStateException(it.message) }
+                session = s
+                s.start()
+                var tries = 0
+                while (tries++ < 40 && s.state.value != DeviceSessionState.STARTED && s.state.value != DeviceSessionState.STOPPED) delay(250)
+                if (s.state.value == DeviceSessionState.STARTED) {
+                    val inp = s.addInputs(InputsConfiguration(setOf(InputSource.CAPTURE_BUTTON), false)).getOrElse { throw IllegalStateException(it.message) }
+                    launch { try { inp.events.collect { ev -> if (ev is InputEvent.Capture) { trigger = L.t("🔘 כפתור", "🔘 Button"); saveMoment() } } } catch (_: Throwable) {} }
+                }
+            } catch (e: Throwable) { trigger = "button: ${e.message}" }
+            while (running) {
+                momentsSaved = moments
+                lastEvent = info
+                headline = L.t("🎙 מקליט קול · ", "🎙 Recording sound · ") + a.source
+                val sec = (System.currentTimeMillis() - t0) / 1000
+                status = "audio · ${sec / 60}:${"%02d".format(sec % 60)} · ${a.seconds()} s · " + a.source + (if (trigger.isNotEmpty()) "\n$trigger" else "")
+                delay(1000)
+            }
+        } catch (e: Throwable) {
+            headline = L.t("⚠️ לא הצלחתי להפעיל הקלטה", "⚠️ Couldn't start recording")
+            lastEvent = e.message ?: ""
+            status = "start: ${e.message}"
+            stopSelf()
+        }
+    }
+
+    private fun saveAudioMoment(a: GlassesAudio) {
+        if (saving) return
+        saving = true
+        val tap = a.position()
+        info = L.t("🎙 רגע נתפס! מקליט עוד 15 שניות...", "🎙 Moment caught! Recording 15 more seconds...")
+        scope.launch {
+            try {
+                val file = java.io.File(cacheDir, "voice_moment_${System.currentTimeMillis()}.mp4")
+                val ms = withContext(Dispatchers.IO) {
+                    val d = a.saveMoment(tap, 15, 15, file) { running }
+                    val m = NewMemory.video(applicationContext, file)
+                    remember(applicationContext, m.id); rememberAudio(applicationContext, m.id)
+                    d
+                }
+                moments++
+                info = L.t("✅ נשמר רגע קולי של ${ms / 1000} שניות.", "✅ Saved a ${ms / 1000}-second voice moment.")
+                refreshNotification()
+            } catch (e: Throwable) { info = "moment: ${e.message}" } finally { saving = false }
+        }
+    }
+
     private fun isSaveCommand(t: String): Boolean {
         val x = t.lowercase().replace(Regex("[^a-z֐-׿ ]"), " ").replace(Regex("\\s+"), " ")
         return listOf("save moment", "save the moment", "save a moment", "save this moment", "שמור רגע", "תשמור רגע", "שמור את הרגע", "תשמור את הרגע").any { x.contains(it) }
@@ -237,6 +306,7 @@ class GlassesService : Service() {
 
     /** 15 s before and 15 s after, from the running video, into the timeline. */
     private fun saveMoment() {
+        audio?.let { if (ready) saveAudioMoment(it); return }
         if (!ready || stream == null) return
         if (saving) return
         val b = buffer
@@ -300,6 +370,8 @@ class GlassesService : Service() {
         try { stream?.stop() } catch (_: Throwable) {}
         try { camera?.stop() } catch (_: Throwable) {}
         try { s0?.stop() } catch (_: Throwable) {}
+        try { audio?.stop() } catch (_: Throwable) {}
+        audio = null
         speech = null; camera = null; stream = null; session = null; ready = false
     }
 
