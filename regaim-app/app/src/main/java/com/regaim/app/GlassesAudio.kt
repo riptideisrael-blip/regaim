@@ -64,6 +64,7 @@ class GlassesAudio(private val ctx: Context, private val keepSec: Int = 36) {
             val buf = ByteArray(bytesPerSec / 10)
             while (on) {
                 val n = r.read(buf, 0, buf.size)
+                if (n > 0) try { recorder?.feed(buf, n) } catch (_: Exception) {}
                 if (n > 0) synchronized(this) {
                     var off = 0
                     while (off < n) {
@@ -110,6 +111,100 @@ class GlassesAudio(private val ctx: Context, private val keepSec: Int = 36) {
         return durUs / 1000
     }
 
+    // ---------- a whole conversation, straight into a file ----------
+
+    @Volatile private var recorder: Recorder? = null
+
+    fun startRecording(out: File) { recorder = Recorder(out, card(Date())) }
+
+    /** Ends the recording and finishes the file. Returns its length in ms (0 if nothing was recorded). */
+    fun finishRecording(): Long {
+        val r = recorder ?: return 0
+        recorder = null
+        return r.finish()
+    }
+
+    fun recordedMs(): Long = recorder?.ms() ?: 0
+
+    /** Encodes the sound as it comes (AAC) next to a card picture repeated once a second, into one mp4. */
+    private inner class Recorder(private val out: File, still: Bitmap) {
+        private val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+        private val mux = MediaMuxer(out.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        private val key: ByteArray
+        private val vFmt: MediaFormat
+        private var vt = -1; private var at = -1
+        private var started = false
+        private var pcmBytes = 0L
+        private var nextFrameUs = 0L
+        private var lastAudioUs = 0L
+        private val info = MediaCodec.BufferInfo()
+
+        init {
+            val (f, k) = encodeStill(still); vFmt = f; key = k
+            enc.configure(MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, rate, 1).apply {
+                setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+                setInteger(MediaFormat.KEY_BIT_RATE, 64_000)
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16 * 1024)
+            }, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            enc.start()
+        }
+
+        fun ms() = pcmBytes * 1000 / bytesPerSec
+
+        @Synchronized fun feed(pcm: ByteArray, n: Int) {
+            var off = 0
+            while (off < n) {
+                val i = enc.dequeueInputBuffer(5_000)
+                if (i < 0) { drain(false); continue }
+                val ib = enc.getInputBuffer(i)!!; ib.clear()
+                val k = minOf(ib.remaining(), n - off)
+                ib.put(pcm, off, k)
+                enc.queueInputBuffer(i, 0, k, pcmBytes * 1_000_000L / bytesPerSec, 0)
+                pcmBytes += k; off += k
+            }
+            drain(false)
+        }
+
+        private fun drain(end: Boolean) {
+            while (true) {
+                val o = enc.dequeueOutputBuffer(info, if (end) 10_000 else 0)
+                if (o == MediaCodec.INFO_TRY_AGAIN_LATER) { if (end) continue else return }
+                if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    vt = mux.addTrack(vFmt); at = mux.addTrack(enc.outputFormat); mux.start(); started = true
+                    continue
+                }
+                if (o < 0) continue
+                if (started && info.size > 0 && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                    val ob = enc.getOutputBuffer(o)!!; ob.position(info.offset); ob.limit(info.offset + info.size)
+                    lastAudioUs = info.presentationTimeUs
+                    while (nextFrameUs <= lastAudioUs) {
+                        val vi = MediaCodec.BufferInfo().apply { set(0, key.size, nextFrameUs, MediaCodec.BUFFER_FLAG_KEY_FRAME) }
+                        mux.writeSampleData(vt, ByteBuffer.wrap(key), vi)
+                        nextFrameUs += 1_000_000L
+                    }
+                    mux.writeSampleData(at, ob, info)
+                }
+                val eos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                enc.releaseOutputBuffer(o, false)
+                if (eos) return
+            }
+        }
+
+        @Synchronized fun finish(): Long {
+            val dur = ms()
+            try {
+                val i = enc.dequeueInputBuffer(50_000)
+                if (i >= 0) enc.queueInputBuffer(i, 0, 0, pcmBytes * 1_000_000L / bytesPerSec, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                drain(true)
+            } catch (_: Exception) {}
+            try { enc.stop() } catch (_: Exception) {}
+            try { enc.release() } catch (_: Exception) {}
+            try { if (started) mux.stop() } catch (_: Exception) {}
+            try { mux.release() } catch (_: Exception) {}
+            return if (started) dur else 0
+        }
+    }
+
     fun stop() {
         on = false
         try { thread?.join(500) } catch (_: Exception) {}
@@ -133,7 +228,7 @@ class GlassesAudio(private val ctx: Context, private val keepSec: Int = 36) {
         c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), Paint().apply { shader = LinearGradient(0f, 0f, 0f, h.toFloat(), Color.parseColor("#3B2F6B"), Color.parseColor("#1E8C7A"), Shader.TileMode.CLAMP) })
         val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textAlign = Paint.Align.CENTER }
         p.textSize = 150f; c.drawText("🎙", w / 2f, h * 0.42f, p)
-        p.textSize = 44f; c.drawText(L.t("רגע קולי", "Voice moment"), w / 2f, h * 0.58f, p)
+        p.textSize = 44f; c.drawText(L.t("הקלטה", "Recording"), w / 2f, h * 0.58f, p)
         p.textSize = 30f; p.alpha = 210
         c.drawText(SimpleDateFormat("d.M.yyyy · HH:mm", Locale.getDefault()).format(at), w / 2f, h * 0.65f, p)
         return b

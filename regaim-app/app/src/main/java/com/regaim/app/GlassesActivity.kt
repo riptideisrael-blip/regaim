@@ -58,7 +58,7 @@ class GlassesActivity : AppCompatActivity() {
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(24), dp(40), dp(24), dp(24)) }
         col.addView(TextView(this).apply { textSize = 26f; text = L.t("🕶 רגעים מהמשקפיים", "🕶 Moments from the glasses"); gravity = Gravity.CENTER })
         modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, dp(16), 0, 0) }
-        listOf(false to L.t("🎥 וידאו", "🎥 Video"), true to L.t("🎙 קול בלבד", "🎙 Sound only")).forEach { (audioOnly, t) ->
+        listOf(false to L.t("🕶 רגעים בווידאו", "🕶 Video moments"), true to L.t("🎙 הקלטת שיחה", "🎙 Record a conversation")).forEach { (audioOnly, t) ->
             modeRow.addView(TextView(this).apply {
                 text = t; textSize = 16f; setPadding(dp(18), dp(10), dp(18), dp(10)); tag = audioOnly
                 setOnClickListener { if (!GlassesService.running) { audioPref = audioOnly; drawMode() } }
@@ -82,19 +82,13 @@ class GlassesActivity : AppCompatActivity() {
         col.addView(saveNow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(64)).apply { topMargin = dp(12) })
         event = TextView(this).apply { textSize = 16f; gravity = Gravity.CENTER; setPadding(0, dp(16), 0, dp(8)) }
         col.addView(event)
-        col.addView(TextView(this).apply {
-            textSize = 15f; setPadding(dp(8), dp(16), dp(8), dp(16)); setLineSpacing(0f, 1.25f)
-            text = L.t(
-                "כשזה פועל, אפשר לשמור רגע (15 שניות לפני ו-15 אחרי) בלי לגעת בטלפון:\n🗣 לומר \"שמור רגע\" או \"save moment\"\n🔘 לחיצה קצרה על כפתור הצילום במשקפיים\n📷 לחיצה ארוכה עליו מצלמת תמונה חדה\n\nזה ממשיך לעבוד גם כשיוצאים מהאפליקציה. לסיום לוחצים על הכפתור הגדול או על \"עצירה\" בהתראה.",
-                "While it's on, save a moment (15 s before and after) without touching the phone:\n🗣 say \"save moment\"\n🔘 a short press on the glasses' capture button\n📷 holding it takes a sharp photo\n\nIt keeps working after you leave the app. To finish, tap the big button or \"Stop\" in the notification.")
-        })
         preview = ImageView(this).apply { adjustViewBounds = true }
         col.addView(preview, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         // The moments saved from the glasses, right here: tap to watch, hold to mark or delete.
-        col.addView(TextView(this).apply { textSize = 20f; text = L.t("הרגעים מהמשקפיים", "Moments from the glasses"); setPadding(0, dp(28), 0, dp(8)) },
+        col.addView(TextView(this).apply { textSize = 20f; text = L.t("ההקלטות והרגעים שלי", "My recordings and moments"); setPadding(0, dp(28), 0, dp(8)) },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         val chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        listOf(0 to L.t("הכל", "All"), 1 to L.t("🎬 סרטונים", "🎬 Videos"), 2 to L.t("📷 תמונות", "📷 Photos"), 3 to L.t("⭐ מועדפים", "⭐ Favorites")).forEach { (k, t) ->
+        listOf(0 to L.t("הכל", "All"), 4 to L.t("🎙 הקלטות", "🎙 Recordings"), 1 to L.t("🎬 סרטונים", "🎬 Videos"), 2 to L.t("📷 תמונות", "📷 Photos"), 3 to L.t("⭐ מועדפים", "⭐ Favorites")).forEach { (k, t) ->
             chips.addView(TextView(this).apply {
                 text = t; textSize = 14f; setPadding(dp(14), dp(8), dp(14), dp(8)); tag = k
                 setOnClickListener { filter = k; drawChips(chips); drawGallery() }
@@ -137,8 +131,8 @@ class GlassesActivity : AppCompatActivity() {
             v.setTextColor(if (on) Color.WHITE else Color.DKGRAY)
             v.alpha = if (GlassesService.running && !on) 0.4f else 1f
         }
-        modeHint.text = if (cur) L.t("רק קול, דרך המשקפיים כמיקרופון. המצלמה כבויה, והסוללה מחזיקה הרבה יותר.", "Sound only, with the glasses as a microphone. The camera stays off and the battery lasts much longer.")
-            else L.t("וידאו עם קול מהמצלמה של המשקפיים (נורית הצילום דולקת).", "Video with sound from the glasses' camera (the capture light is on).")
+        modeHint.text = if (cur) L.t("מקליט את כל השיחה דרך המשקפיים, עד שלוחצים סיום. בלי מצלמה.", "Records the whole conversation through the glasses until you tap finish. No camera.")
+            else L.t("אומרים \"שמור רגע\" או לוחצים על כפתור המשקפיים: נשמרות 15 שניות לפני ו-15 אחרי.", "Say \"save moment\" or press the glasses' button: 15 s before and 15 s after are saved.")
     }
 
     private lateinit var gallery: LinearLayout
@@ -162,8 +156,10 @@ class GlassesActivity : AppCompatActivity() {
             val list = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 val all = MemoryStore.all(applicationContext).associateBy { it.id }
                 var ms = GlassesService.savedIds(applicationContext).mapNotNull { all[it] }
+                val aud = GlassesService.audioIds(applicationContext)
                 ms = when (filter) {
-                    1 -> ms.filter { it.mediaType == "video" }
+                    4 -> ms.filter { it.id in aud }
+                    1 -> ms.filter { it.mediaType == "video" && it.id !in aud }
                     2 -> ms.filter { it.mediaType != "video" }
                     3 -> ms.filter { it.favorite }
                     else -> ms
@@ -196,7 +192,7 @@ class GlassesActivity : AppCompatActivity() {
                         scaleType = ImageView.ScaleType.CENTER_CROP; setBackgroundColor(Color.parseColor("#DDE2E8"))
                         thumbs[m.id]?.let { setImageBitmap(it) }
                     }, android.widget.FrameLayout.LayoutParams(size, size))
-                    val badge = (if (m.id in audioSet) "🎙 ${m.durationMs / 1000}″" else if (m.mediaType == "video") "▶ ${m.durationMs / 1000}″" else "📷") + (if (m.favorite) " ⭐" else "")
+                    val badge = (if (m.id in audioSet) "🎙 " + (if (m.durationMs >= 60000) "${m.durationMs / 60000}′" else "${m.durationMs / 1000}″") else if (m.mediaType == "video") "▶ ${m.durationMs / 1000}″" else "📷") + (if (m.favorite) " ⭐" else "")
                     cell.addView(TextView(this@GlassesActivity).apply {
                         text = badge; textSize = 12f; setTextColor(Color.WHITE); setShadowLayer(4f, 0f, 0f, Color.BLACK); setPadding(dp(6), dp(4), dp(6), dp(4))
                     }, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START))
@@ -229,16 +225,22 @@ class GlassesActivity : AppCompatActivity() {
     private fun render() {
         val on = GlassesService.running
         drawMode()
-        toggle.text = if (on) L.t("⏹ כיבוי מצב רגעים", "⏹ Turn off moment mode") else L.t("▶ הפעלת מצב רגעים", "▶ Turn on moment mode")
+        val audioNow = if (on) GlassesService.audioMode else audioPref
+        toggle.text = when {
+            audioNow && on -> L.t("⏹ סיום ושמירת ההקלטה", "⏹ Finish and save the recording")
+            audioNow -> L.t("🎙 התחלת הקלטה", "🎙 Start recording")
+            on -> L.t("⏹ כיבוי מצב רגעים", "⏹ Turn off moment mode")
+            else -> L.t("▶ הפעלת מצב רגעים", "▶ Turn on moment mode")
+        }
         toggle.background = pill(Color.parseColor(if (on) "#D9534F" else "#2E9E5B"))
-        saveNow.visibility = if (on) View.VISIBLE else View.GONE
+        saveNow.visibility = if (on && !audioNow) View.VISIBLE else View.GONE
         headline.text = when {
             note.isNotEmpty() && !on -> note
             GlassesService.headline.isNotEmpty() -> GlassesService.headline
             else -> L.t("⚪ כבוי", "⚪ Off")
         }
         val n = GlassesService.momentsSaved
-        count.text = if (on && n > 0) L.t("נשמרו $n רגעים", "$n moments saved") else ""
+        count.text = if (on && !audioNow && n > 0) L.t("נשמרו $n רגעים", "$n moments saved") else ""
         event.text = GlassesService.lastEvent
         details.text = GlassesService.status
         GlassesService.preview?.let { if (preview.tag !== it) { preview.tag = it; preview.setImageBitmap(it) } }

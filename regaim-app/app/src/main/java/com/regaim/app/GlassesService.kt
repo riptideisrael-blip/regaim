@@ -142,10 +142,10 @@ class GlassesService : Service() {
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.presence_video_online)
             .setContentTitle(if (audioMode) L.t("🎙 מצב רגעים קוליים פועל", "🎙 Voice-moment mode is on") else L.t("🕶 המשקפיים מוכנים לתפוס רגע", "🕶 The glasses are ready to catch a moment"))
-            .setContentText(if (moments > 0) L.t("נשמרו $moments רגעים", "$moments moments saved") else L.t("כפתור הצילום במשקפיים או \"save moment\"", "The glasses' capture button or \"save moment\""))
+            .setContentText(if (audioMode) (audio?.recordedMs()?.let { L.t("מקליט ${it / 60000} דק'", "Recording ${it / 60000} min") } ?: "") else if (moments > 0) L.t("נשמרו $moments רגעים", "$moments moments saved") else L.t("כפתור הצילום במשקפיים או \"save moment\"", "The glasses' capture button or \"save moment\""))
             .setContentIntent(open)
-            .addAction(0, L.t("⭐ שמור רגע", "⭐ Save moment"), pi(ACT_MOMENT, 1))
-            .addAction(0, L.t("⏹ עצירה", "⏹ Stop"), pi(ACT_STOP, 2))
+            .apply { if (!audioMode) addAction(0, L.t("⭐ שמור רגע", "⭐ Save moment"), pi(ACT_MOMENT, 1)) }
+            .addAction(0, if (audioMode) L.t("⏹ סיים ושמור", "⏹ Finish and save") else L.t("⏹ עצירה", "⏹ Stop"), pi(ACT_STOP, 2))
             .setOngoing(true).setOnlyAlertOnce(true).build()
     }
 
@@ -248,26 +248,17 @@ class GlassesService : Service() {
             val a = GlassesAudio(applicationContext)
             withContext(Dispatchers.IO) { a.start() }
             audio = a
+            recFile = java.io.File(cacheDir, "conversation_${System.currentTimeMillis()}.mp4")
+            a.startRecording(recFile!!)
             ready = true
             t0 = System.currentTimeMillis()
-            // The glasses' capture button, if the glasses let the app hear it (no camera is opened).
-            try {
-                val s = Wearables.createSession(AutoDeviceSelector()).getOrElse { throw IllegalStateException(it.message) }
-                session = s
-                s.start()
-                var tries = 0
-                while (tries++ < 40 && s.state.value != DeviceSessionState.STARTED && s.state.value != DeviceSessionState.STOPPED) delay(250)
-                if (s.state.value == DeviceSessionState.STARTED) {
-                    val inp = s.addInputs(InputsConfiguration(setOf(InputSource.CAPTURE_BUTTON), false)).getOrElse { throw IllegalStateException(it.message) }
-                    launch { try { inp.events.collect { ev -> if (ev is InputEvent.Capture) { trigger = L.t("🔘 כפתור", "🔘 Button"); saveMoment() } } } catch (_: Throwable) {} }
-                }
-            } catch (e: Throwable) { trigger = "button: ${e.message}" }
             while (running) {
-                momentsSaved = moments
-                lastEvent = info
-                headline = L.t("🎙 מקליט קול · ", "🎙 Recording sound · ") + a.source
-                val sec = (System.currentTimeMillis() - t0) / 1000
-                status = "audio · ${sec / 60}:${"%02d".format(sec % 60)} · ${a.seconds()} s · " + a.source + (if (trigger.isNotEmpty()) "\n$trigger" else "")
+                val sec = a.recordedMs() / 1000
+                val clock = "${sec / 3600}:${"%02d".format(sec / 60 % 60)}:${"%02d".format(sec % 60)}".removePrefix("0:")
+                headline = L.t("🔴 מקליט · ", "🔴 Recording · ") + clock
+                lastEvent = L.t("מקליט דרך ", "Recording through ") + a.source
+                status = "audio · $clock · " + a.source
+                if (sec % 5 == 0L) refreshNotification()
                 delay(1000)
             }
         } catch (e: Throwable) {
@@ -276,6 +267,27 @@ class GlassesService : Service() {
             status = "start: ${e.message}"
             stopSelf()
         }
+    }
+
+    private var recFile: java.io.File? = null
+
+    /** Ends the recording and saves it to the timeline (on a background thread). */
+    private fun finishAudio() {
+        val a = audio ?: return
+        val f = recFile ?: return
+        audio = null; recFile = null
+        Thread {
+            try {
+                val ms = a.finishRecording()
+                a.stop()
+                if (ms >= 1000) {
+                    val m = NewMemory.video(applicationContext, f)
+                    remember(applicationContext, m.id); rememberAudio(applicationContext, m.id)
+                    lastEvent = L.t("✅ ההקלטה נשמרה (${ms / 60000} דק' ${ms / 1000 % 60} שנ').", "✅ Recording saved (${ms / 60000} min ${ms / 1000 % 60} s).")
+                } else { f.delete(); lastEvent = L.t("ההקלטה הייתה קצרה מדי ולא נשמרה.", "The recording was too short and wasn't saved.") }
+            } catch (e: Throwable) { lastEvent = "save: ${e.message}" }
+            headline = L.t("⚪ כבוי", "⚪ Off")
+        }.start()
     }
 
     private fun saveAudioMoment(a: GlassesAudio) {
@@ -306,7 +318,7 @@ class GlassesService : Service() {
 
     /** 15 s before and 15 s after, from the running video, into the timeline. */
     private fun saveMoment() {
-        audio?.let { if (ready) saveAudioMoment(it); return }
+        if (audioMode) return
         if (!ready || stream == null) return
         if (saving) return
         val b = buffer
@@ -370,8 +382,7 @@ class GlassesService : Service() {
         try { stream?.stop() } catch (_: Throwable) {}
         try { camera?.stop() } catch (_: Throwable) {}
         try { s0?.stop() } catch (_: Throwable) {}
-        try { audio?.stop() } catch (_: Throwable) {}
-        audio = null
+        finishAudio()
         speech = null; camera = null; stream = null; session = null; ready = false
     }
 
@@ -381,7 +392,7 @@ class GlassesService : Service() {
         release()
         scope.cancel()
         try { wake?.release() } catch (_: Throwable) {}
-        if (wasRunning && !status.startsWith("start:")) { headline = L.t("⚪ כבוי", "⚪ Off"); lastEvent = if (status.startsWith(L.t("נעצר", "Stopped")) || status.contains(L.t("התנתקו", "disconnected"))) status else L.t("המשקפיים פנויים, אפשר לייבא ב-Meta AI.", "The glasses are free; you can import in Meta AI.") }
+        if (wasRunning && !audioMode && !status.startsWith("start:")) { headline = L.t("⚪ כבוי", "⚪ Off"); lastEvent = if (status.startsWith(L.t("נעצר", "Stopped")) || status.contains(L.t("התנתקו", "disconnected"))) status else L.t("המשקפיים פנויים, אפשר לייבא ב-Meta AI.", "The glasses are free; you can import in Meta AI.") }
         if (wasRunning && !status.startsWith("start:") && !status.startsWith(L.t("נעצר", "Stopped")) && !status.contains(L.t("התנתקו", "disconnected")))
             status = L.t("⏹ נעצר. המשקפיים פנויים (אפשר לייבא ב-Meta AI).", "⏹ Stopped. The glasses are free (you can import in Meta AI).")
         super.onDestroy()
